@@ -213,11 +213,14 @@ public final class SolariaCommands {
         arrived.connection.send(new net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket(Component.literal(display)));
         arrived.level().playSound(null, arrived.blockPosition(), net.minecraft.sounds.SoundEvents.EXPERIENCE_ORB_PICKUP,
             net.minecraft.sounds.SoundSource.PLAYERS, 0.6f, 1.2f);
+		String explorationHint = cls == AstronomyClass.MOON
+			? "Fly east (+X) to inspect its internal structure column, fly west (-X) to explore the 8 major Moon phases, or try /solaria quiz "
+			: "Fly east (+X) to inspect its internal structure column, or try /solaria quiz ";
 		arrived.sendSystemMessage(Component.literal(
 			"Entering the " + display + " dimension. Bodies are not to scale. "
-			+ "Fly east (+X) to inspect its internal structure column, or try /solaria quiz "
-			+ cls.id() + ". Use /solaria return to go back."));
+			+ explorationHint + cls.id() + ". Use /solaria return to go back."));
 		net.kyrangit.solaria.dimension.InternalStructureLabels.ensureLabels(targetLevel, generator);
+		net.kyrangit.solaria.dimension.MoonPhaseLabels.ensureLabels(targetLevel, generator);
 		net.kyrangit.solaria.intro.IntroHub.chartArrival(arrived, cls);
 		return 1;
 	}

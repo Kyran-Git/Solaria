@@ -23,6 +23,7 @@ import java.nio.file.*;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Plumbing check (synthetic) for planet worldgen and the lesson return anchor.
@@ -61,6 +62,7 @@ public final class PlanetWorldTests {
         checkPinnedFeatures(biome);
         checkLightingJson();
         checkInternalStructures(biome, factory, height);
+        checkMoonPhases(biome, factory, height);
 
         reject(() -> new PlanetChunkGenerator(biome, "unknown", 1.0), "unknown class is rejected");
         reject(() -> new PlanetChunkGenerator(biome, "sun", 2.0), "over-cap scale is rejected");
@@ -356,6 +358,186 @@ public final class PlanetWorldTests {
             check(gen.getBaseHeight(s.centerX(), s.centerZ(), Heightmap.Types.WORLD_SURFACE_WG, height, null) == expectedHeight,
                 cls.id() + ": getBaseHeight matches column top");
         }
+    }
+
+    private static void checkMoonPhases(
+        Holder<Biome> biome,
+        PalettedContainerFactory factory,
+        LevelHeightAccessor height
+    ) {
+        for (var cls : AstronomyClass.values()) {
+            if (cls != AstronomyClass.MOON) {
+                var other = new PlanetChunkGenerator(biome, cls.id(), 1.0);
+                check(other.moonPhasesStructure() == null,
+                    cls.id() + ": non-moon class omits moonPhasesStructure");
+            }
+        }
+
+        var tinyMoon = new PlanetChunkGenerator(biome, AstronomyClass.MOON.id(), 0.05);
+        check(tinyMoon.moonPhasesStructure() == null,
+            "moon: tiny scale 0.05 omits moonPhasesStructure");
+
+        var moon = new PlanetChunkGenerator(biome, AstronomyClass.MOON.id(), 1.0);
+        MoonPhasesStructure gallery = moon.moonPhasesStructure();
+        check(gallery != null, "moon: 1.0x creates moonPhasesStructure");
+        check(gallery.phases().size() == 8, "moon: 8 major phase structures created");
+
+        check(gallery.minY() >= -256 && gallery.maxY() <= 255, "moon: phases fit dimension Y bounds");
+        check(gallery.minX() >= -256 && gallery.maxX() <= 255, "moon: phases fit dimension X bounds");
+        check(gallery.minZ() >= -256 && gallery.maxZ() <= 255, "moon: phases fit dimension Z bounds");
+        check(gallery.maxX() < -moon.halfExtent(), "moon: phases sit strictly west of Moon body");
+        check(gallery.maxX() < moon.arrivalX() && gallery.maxX() < moon.viewingDistance(),
+            "moon: phases sit clear of arrival point and viewingDistance");
+        InternalStructure interior = moon.internalStructure();
+        check(interior != null && gallery.maxX() < interior.minX(),
+            "moon: phases sit clear of internal structure column");
+
+        MoonPhasesStructure.Phase[] expectedOrder = {
+            MoonPhasesStructure.Phase.NEW_MOON,
+            MoonPhasesStructure.Phase.WAXING_CRESCENT,
+            MoonPhasesStructure.Phase.FIRST_QUARTER,
+            MoonPhasesStructure.Phase.WAXING_GIBBOUS,
+            MoonPhasesStructure.Phase.FULL_MOON,
+            MoonPhasesStructure.Phase.WANING_GIBBOUS,
+            MoonPhasesStructure.Phase.THIRD_QUARTER,
+            MoonPhasesStructure.Phase.WANING_CRESCENT
+        };
+
+        MoonPhasesStructure second = MoonPhasesStructure.forMoon(moon.halfExtent(), moon.blueprint().palette());
+
+        Set<Block> sunlitBlocks = Set.of(
+            Blocks.LIGHT_GRAY_CONCRETE,
+            Blocks.SMOOTH_STONE,
+            Blocks.DIORITE,
+            Blocks.CALCITE,
+            Blocks.WHITE_CONCRETE,
+            Blocks.ANDESITE
+        );
+        Set<Block> darkBlocks = Set.of(
+            Blocks.BLACK_CONCRETE,
+            Blocks.COAL_BLOCK,
+            Blocks.BLACKSTONE,
+            Blocks.SMOOTH_BASALT
+        );
+
+        for (int i = 0; i < 8; i++) {
+            MoonPhasesStructure.PhaseStructure p = gallery.phases().get(i);
+            check(p.phase() == expectedOrder[i], "moon phase index " + i + " is " + expectedOrder[i].id());
+            check(p.phase().order() == i + 1, p.phase().id() + ": order is " + (i + 1));
+
+            if (i > 0) {
+                MoonPhasesStructure.PhaseStructure prev = gallery.phases().get(i - 1);
+                check(prev.minZ() - p.maxZ() >= 2,
+                    "moon phases gap between " + prev.phase().id() + " and " + p.phase().id());
+                int gapZ = (prev.minZ() + p.maxZ()) / 2;
+                for (int y = p.minY(); y <= p.maxY(); y++) {
+                    check(moon.blockAt(p.centerX(), y, gapZ).isAir(),
+                        "moon phases air gap clear at z=" + gapZ + ", y=" + y);
+                }
+                check(moon.getBaseHeight(p.centerX(), gapZ, Heightmap.Types.WORLD_SURFACE_WG, height, null) == height.getMinY(),
+                    "moon phases air gap base height is minY at z=" + gapZ);
+            }
+
+            // Determinism across repeated forMoon calls.
+            for (int x = p.minX(); x <= p.maxX(); x++) {
+                for (int y = p.minY(); y <= p.maxY(); y++) {
+                    for (int z = p.minZ(); z <= p.maxZ(); z++) {
+                        check(gallery.voxelAt(x, y, z) == second.voxelAt(x, y, z),
+                            p.phase().id() + ": deterministic voxel at " + x + "," + y + "," + z);
+                    }
+                }
+            }
+
+            // Sphere core & 3D illumination orientation checks on +X/-X/+Z/-Z.
+            check(moon.blockAt(p.centerX(), p.centerY(), p.centerZ()).is(Blocks.STONE),
+                p.phase().id() + ": sphere core is stone");
+
+            int r = p.radius();
+            int[][] cardinalOffsets = {
+                { r, 0, 0 },
+                { -r, 0, 0 },
+                { 0, 0, r },
+                { 0, 0, -r }
+            };
+            for (int[] offset : cardinalOffsets) {
+                int ox = offset[0], oy = offset[1], oz = offset[2];
+                double nx = Math.signum(ox);
+                double nz = Math.signum(oz);
+                double dot = nx * p.phase().sunDirX() + nz * p.phase().sunDirZ();
+                Block b = moon.blockAt(p.centerX() + ox, p.centerY() + oy, p.centerZ() + oz).getBlock();
+                if (dot > 0.06) {
+                    check(sunlitBlocks.contains(b),
+                        p.phase().id() + ": sunlit block at offset (" + ox + "," + oz + "), got " + b);
+                } else if (dot < -0.06) {
+                    check(darkBlocks.contains(b),
+                        p.phase().id() + ": dark block at offset (" + ox + "," + oz + "), got " + b);
+                }
+            }
+
+            // Standalone plinth check at p.minY() and air gap beneath the sphere.
+            int pw = MoonPhasesStructure.PLINTH_HALF_WIDTH;
+            for (int dx = -pw - 1; dx <= pw + 1; dx++) {
+                for (int dz = -pw - 1; dz <= pw + 1; dz++) {
+                    var plinthBlock = moon.blockAt(p.centerX() + dx, p.minY(), p.centerZ() + dz);
+                    if (Math.abs(dx) <= pw && Math.abs(dz) <= pw) {
+                        boolean corner = Math.abs(dx) == pw && Math.abs(dz) == pw;
+                        check(plinthBlock.is(corner ? Blocks.SEA_LANTERN : Blocks.BLACKSTONE),
+                            p.phase().id() + ": plinth block at (" + dx + "," + dz + ")");
+                    } else {
+                        check(plinthBlock.isAir(),
+                            p.phase().id() + ": outside plinth stays air at (" + dx + "," + dz + ")");
+                    }
+                }
+            }
+            check(moon.blockAt(p.centerX(), p.minY() + 1, p.centerZ()).isAir(),
+                p.phase().id() + ": air gap above plinth");
+
+            // Real ProtoChunk fillFromNoise + getBaseHeight check spanning the phase.
+            int minChunkX = p.minX() >> 4, maxChunkX = p.maxX() >> 4;
+            int minChunkZ = p.minZ() >> 4, maxChunkZ = p.maxZ() >> 4;
+            for (int cx = minChunkX; cx <= maxChunkX; cx++) {
+                for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
+                    var chunk = new ProtoChunk(new ChunkPos(cx, cz), UpgradeData.EMPTY, height, factory, null);
+                    moon.fillFromNoise(null, null, null, chunk).join();
+                    int x0 = Math.max(cx << 4, p.minX()), x1 = Math.min((cx << 4) + 15, p.maxX());
+                    int z0 = Math.max(cz << 4, p.minZ()), z1 = Math.min((cz << 4) + 15, p.maxZ());
+                    for (int x = x0; x <= x1; x++) {
+                        for (int z = z0; z <= z1; z++) {
+                            int expectedTop = height.getMinY();
+                            for (int y = p.minY(); y <= p.maxY(); y++) {
+                                var expected = moon.blockAt(x, y, z);
+                                var placed = chunk.getBlockState(new BlockPos(x, y, z));
+                                check(placed.equals(expected),
+                                    p.phase().id() + ": chunk block matches at " + x + "," + y + "," + z);
+                                if (Heightmap.Types.WORLD_SURFACE_WG.isOpaque().test(placed)) {
+                                    expectedTop = y + 1;
+                                }
+                            }
+                            check(moon.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, height, null) == expectedTop,
+                                p.phase().id() + ": getBaseHeight matches at " + x + "," + z);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explicit key phase orientation assertions (viewer on +X looking West).
+        var newMoon = gallery.phases().get(0);
+        check(darkBlocks.contains(moon.blockAt(newMoon.centerX() + newMoon.radius(), newMoon.centerY(), newMoon.centerZ()).getBlock()),
+            "new_moon: +X face is dark");
+        var fullMoon = gallery.phases().get(4);
+        check(sunlitBlocks.contains(moon.blockAt(fullMoon.centerX() + fullMoon.radius(), fullMoon.centerY(), fullMoon.centerZ()).getBlock()),
+            "full_moon: +X face is sunlit");
+        var firstQuarter = gallery.phases().get(2);
+        check(sunlitBlocks.contains(moon.blockAt(firstQuarter.centerX(), firstQuarter.centerY(), firstQuarter.centerZ() - firstQuarter.radius()).getBlock()),
+            "first_quarter: -Z (viewer right) is sunlit");
+        check(darkBlocks.contains(moon.blockAt(firstQuarter.centerX(), firstQuarter.centerY(), firstQuarter.centerZ() + firstQuarter.radius()).getBlock()),
+            "first_quarter: +Z (viewer left) is dark");
+        var thirdQuarter = gallery.phases().get(6);
+        check(sunlitBlocks.contains(moon.blockAt(thirdQuarter.centerX(), thirdQuarter.centerY(), thirdQuarter.centerZ() + thirdQuarter.radius()).getBlock()),
+            "third_quarter: +Z (viewer left) is sunlit");
+        check(darkBlocks.contains(moon.blockAt(thirdQuarter.centerX(), thirdQuarter.centerY(), thirdQuarter.centerZ() - thirdQuarter.radius()).getBlock()),
+            "third_quarter: -Z (viewer right) is dark");
     }
 
     private static void reject(Runnable action, String message) {

@@ -32,6 +32,7 @@ public final class PlanetChunkGenerator extends ChunkGenerator {
     private final Blueprint blueprint;
     private final BlockState[] palette;
     private final InternalStructure internalStructure;
+    private final MoonPhasesStructure moonPhasesStructure;
 
     public PlanetChunkGenerator(Holder<Biome> biome, String planet, double scale) {
         super(new FixedBiomeSource(biome));
@@ -46,10 +47,15 @@ public final class PlanetChunkGenerator extends ChunkGenerator {
         internalStructure = blueprint.blocksPerUnit() >= 0.5
             ? InternalStructure.forClass(blueprint.astronomyClass(), halfExtent(), blueprint.palette())
             : null;
+        // Only attach the 8-phase Moon gallery when generating the Moon at >= 0.5x scale.
+        moonPhasesStructure = blueprint.astronomyClass() == AstronomyClass.MOON && blueprint.blocksPerUnit() >= 0.5
+            ? MoonPhasesStructure.forMoon(halfExtent(), blueprint.palette())
+            : null;
     }
 
     public Blueprint blueprint() { return blueprint; }
     public InternalStructure internalStructure() { return internalStructure; }
+    public MoonPhasesStructure moonPhasesStructure() { return moonPhasesStructure; }
 
     /** Half-extent of the whole structure, rings included. Voxels outside this are always air. */
     public int halfExtent() {
@@ -85,13 +91,16 @@ public final class PlanetChunkGenerator extends ChunkGenerator {
     }
 
     public BlockState blockAt(int x, int y, int z) {
-        // Includes both ring systems, independently of the primary-body diameter, plus the standalone interior column.
+        // Includes both ring systems, independently of the primary-body diameter, plus the standalone interior column and Moon phases.
         int bound = halfExtent();
         if (Math.abs((long) x) <= bound && Math.abs((long) y) <= bound && Math.abs((long) z) <= bound) {
             return palette[blueprint.voxelAt(x, y, z)];
         }
         if (internalStructure != null && internalStructure.contains(x, y, z)) {
             return palette[internalStructure.voxelAt(x, y, z)];
+        }
+        if (moonPhasesStructure != null && moonPhasesStructure.contains(x, y, z)) {
+            return palette[moonPhasesStructure.voxelAt(x, y, z)];
         }
         return palette[0];
     }
@@ -110,6 +119,14 @@ public final class PlanetChunkGenerator extends ChunkGenerator {
                 internalStructure.minX(), internalStructure.maxX(),
                 internalStructure.minY(), internalStructure.maxY(),
                 internalStructure.minZ(), internalStructure.maxZ());
+        }
+        if (moonPhasesStructure != null) {
+            for (MoonPhasesStructure.PhaseStructure phase : moonPhasesStructure.phases()) {
+                fillBox(chunk, pos,
+                    phase.minX(), phase.maxX(),
+                    phase.minY(), phase.maxY(),
+                    phase.minZ(), phase.maxZ());
+            }
         }
         Heightmap.primeHeightmaps(chunk, EnumSet.of(Heightmap.Types.WORLD_SURFACE_WG, Heightmap.Types.OCEAN_FLOOR_WG));
         return CompletableFuture.completedFuture(chunk);
@@ -147,6 +164,14 @@ public final class PlanetChunkGenerator extends ChunkGenerator {
             && x >= internalStructure.minX() && x <= internalStructure.maxX()
             && z >= internalStructure.minZ() && z <= internalStructure.maxZ()) {
             return scanTopDown(x, z, type, h, internalStructure.minY(), internalStructure.maxY());
+        }
+        if (moonPhasesStructure != null) {
+            for (MoonPhasesStructure.PhaseStructure phase : moonPhasesStructure.phases()) {
+                if (x >= phase.minX() && x <= phase.maxX()
+                    && z >= phase.minZ() && z <= phase.maxZ()) {
+                    return scanTopDown(x, z, type, h, phase.minY(), phase.maxY());
+                }
+            }
         }
         return h.getMinY();
     }
