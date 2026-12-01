@@ -5,7 +5,7 @@ history:
 
 # Introduction
 
-Solaria is a Fabric mod for **Minecraft 26.1.2** that requires **Java 25**,
+Solaria (`solariamod`) is a Fabric mod for **Minecraft 26.1.2** that requires **Java 25**,
 [Fabric Loader](https://fabricmc.net) `>=0.19.3` and the
 [Fabric API](https://modrinth.com/mod/fabric-api).
 
@@ -13,19 +13,31 @@ Solaria is a Fabric mod for **Minecraft 26.1.2** that requires **Java 25**,
 
 Solaria ships with [Oracle Index](https://modrinth.com/mod/oracle-index) as a recommended
 dependency. Oracle Index is a client-side viewer that renders wiki pages directly inside
-the game, so you can look up a block or item without leaving your world.
+the game, so you can read astronomy notes and internal-structure diagrams without leaving your world.
 
 The book is identified by the folder name `solariamod`, which is also the `id` field of
 `wiki/sinytra-wiki.json`. Solaria's pages are bundled with the mod itself, so they are
 available even when you are offline.
 
-## Structure
+## Core in-game mechanics
 
-| Folder         | Purpose                                                 |
-|----------------|---------------------------------------------------------|
-| `wiki/docs`    | Guide-like documentation pages, read in order.          |
-| `wiki/content` | Reference pages for in-game blocks, items and entities. |
-| `wiki/assets`  | Images and item renders used by the pages.              |
+* **Solaria Scanner & Scanner Menu:** Right-clicking the **Solaria Scanner** (`solariamod:scanner`) or running `/solariascan` opens the **Scanner Menu**, where you can choose **Scan a drawing**, **Take a quiz**, or toggle the Training HUD when model training status is visible.
+* **Solaria Academy (`solariamod:intro_hub`):** When enabled or enrolled by the teacher (`/solaria intro enable` or `/solaria intro enroll <players>`), students complete a 3-room Orbit Builder intro mission before **Scan a drawing** unlocks. Use `/solaria intro status` to check progress or `/solaria intro chart` to view your 10-body **Star Chart**.
+* **Drawing capture & dual confirmation:** Capture a paper drawing through your Windows webcam, let the teacher's local `SolariaAI` service clean and classify it, confirm the result (`Yes, this is correct`), wait for teacher approval in the Teacher Console, and click **Build** to travel.
+* **Planet dimensions & Creative flight:** Traveling to any of the 10 celestial body dimensions (`solariamod:<class>`, also reachable by teachers with `/solaria visit <planet>`) puts you in Creative flight around a voxel celestial body, unlocks that body's **Explorer** advancement, and lets you inspect its labeled **Internal Structure** column to the east (`+X`). Inside `solariamod:moon`, you can also fly west (`-X`) to view the 8-sphere **Moon Phases** gallery. Run `/solaria return` to return to your saved lesson position and game mode.
+* **In-game Quizzes:** Launch 8-question quizzes (sorted easy to hard across four question types) for any of the 10 bodies from **Take a quiz** in the Scanner Menu or with `/solaria quiz <body_id>`.
+* **Training HUD:** When `SolariaAI` is running a training demo or job, a live status pill appears in the top-right corner of the screen and can be toggled from the Scanner Menu or `/solariatraining hide|show`.
+
+## Wiki structure
+
+| Path | Purpose |
+|---|---|
+| `wiki/_homepage.mdx` | Landing page introducing Solaria and the wiki sections. |
+| `wiki/docs/introduction.mdx` | Mod overview, core mechanics, and wiki structure guide. |
+| `wiki/docs/astronomy/stars/` | Reference page for The Sun (`the_sun.mdx`). |
+| `wiki/docs/astronomy/planets/` | Reference pages for Mercury through Neptune (`mercury.mdx`–`neptune.mdx`). |
+| `wiki/docs/astronomy/moons/` | Reference pages for The Moon (`the_moon.mdx`) and Moon Phases (`moon_phases.mdx`). |
+| `wiki/assets/solariamod/internal/` | Internal structure PNG diagrams referenced as `@solariamod:internal/<id>`. |
 
 Every folder needs a `_meta.json`, and every page must be listed in the `_meta.json` of
 its folder. Page entries must include the `.mdx` suffix (`"introduction.mdx": "Introduction"`);
@@ -33,5 +45,6 @@ a key without it is treated as a folder and the page disappears from the in-game
 
 ## Next steps
 
-Documentation for the mod's features is still being written. If a page you are looking for is
-missing, feel free to add it – see the repository `README` for contribution details.
+* Browse the **Astronomy** section in the sidebar to study all 10 celestial bodies and Moon Phases.
+* For classroom setup, Teacher Console usage, and student instructions, see `README.md`, `SolariaAI/TEACHER_GUIDE.md`, and `SolariaAI/STUDENT_GUIDE.md` in the repository.
+* Useful in-game commands: `/solariascan`, `/solaria quiz <body_id>`, `/solaria intro status`, `/solaria intro chart`, `/solaria return`, and `/solariatraining hide|show` (teachers can also use `/solaria visit <planet>`, `/solaria service health`, `/solaria config reload`, and `/solaria intro ...`).

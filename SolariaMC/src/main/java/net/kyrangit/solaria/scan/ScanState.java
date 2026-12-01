@@ -25,11 +25,11 @@ public final class ScanState {
 		IDLE,
 		/** Client is opening the camera or showing a live, local preview. */
 		CAPTURING,
-		/** A still image is held locally. Upload/classification is not connected yet. */
+		/** A still image is held locally awaiting student submission or retry. */
 		CAPTURED,
-		/** A frame has been captured and is being uploaded to the host. Not reachable yet (Phase 4). */
+		/** A captured frame is being uploaded in chunks to the host server. */
 		UPLOADING,
-		/** The AI service is deciding. Not reachable yet (Phase 4). */
+		/** The host has relayed the scan to the SolariaAI service for classification. */
 		CLASSIFYING,
 		/** A result above the confidence threshold is awaiting student accept/reject. */
 		AWAITING_STUDENT_CONFIRM,

@@ -1,6 +1,6 @@
 # Solaria
 
-Solaria is a Minecraft-based astronomy learning tool designed for secondary school classrooms. It aims to bridge hands-on drawing with interactive 3D exploration: students draw an astronomy concept on paper, scan it with an in-game camera item, and have a local machine-learning service clean and classify the drawing. Once a result is accepted, students can travel to a dedicated dimension for that concept and fly around a full-scale voxel sphere of the celestial body, while a teacher oversees the classroom workflow and retains authority to review or override classifications.
+Solaria is a Minecraft-based astronomy learning tool designed for secondary school classrooms. It bridges hands-on paper drawing with interactive 3D exploration: students draw an astronomy concept on paper, capture it with an in-game scanner item, and have a local machine-learning service clean and classify the drawing. Once both the student and teacher confirm the result, the student travels to a dedicated dimension to explore a full-scale voxel celestial body, study its internal layers, take quizzes, and return to class.
 
 ## Repository Structure
 
@@ -8,21 +8,38 @@ This workspace contains two companion projects that work together:
 
 | Folder | What it is | Where it runs |
 |---|---|---|
-| `SolariaAI/` | Standalone Python package for dataset training, ONNX export, drawing cleaning, quality checks, classification, and a local HTTP service with a teacher review console. | The teacher's machine, bound to loopback (`127.0.0.1`). |
-| `SolariaMC/` | Fabric mod for Minecraft Java Edition 26.1.2 providing the camera item, scanning GUI, webcam capture and server relay, custom dimensions, spherical voxel generation, and teacher moderation tools. | The teacher's machine (hosting a LAN world) and student machines (joining as clients). |
+| [`SolariaAI/`](SolariaAI/) | Standalone Python package (`solaria_classifier`, `solaria_vision`) for dataset prep, PyTorch training, ONNX export, perspective/lighting cleaning, 7-step quality checks, ONNX Runtime inference, and a local HTTP service with a ceramic-slate Teacher Console (`Student Scans` and `Model Training` tabs), backed by [`SolariaAI/TrainingDataset/`](SolariaAI/TrainingDataset/) (80 images across 10 classes). | The teacher's machine, bound to loopback (`127.0.0.1`) by default. |
+| [`SolariaMC/`](SolariaMC/) | Fabric mod (`solariamod`, Minecraft Java Edition `26.1.2`, Fabric Loader `>=0.19.3`, Java `25`) providing the `solariamod:scanner` item, ceramic-slate Scanner Menu/Scanner/Quiz UIs, Windows webcam capture, chunked server relay, Solaria Academy (`solariamod:intro_hub`), `solariamod:<class>` dimensions, voxel spheres/rings, Internal Structure columns, Moon Phases gallery, Explorer advancements, Oracle Index wiki ([`SolariaMC/wiki/`](SolariaMC/wiki/)), and the live `TrainingHudOverlay`. | The teacher's machine (hosting a LAN world) and student machines (joining as clients). |
 
 ## How Solaria Works
 
-1. **Draw and capture:** A student sketches an astronomy concept on paper and scans it using the in-game camera interface on their Minecraft client.
-2. **Relay and clean:** The student client sends the downsized capture to the teacher's Minecraft server, which relays the image over loopback HTTP to `SolariaAI`. The AI service runs perspective/illumination cleaning and quality checks.
-3. **Classify with confidence gating:** The classifier predicts one of the supported astronomy classes. Predictions below the confidence threshold (default `0.60`) are reported as `unknown` so uncertain drawings do not trigger automatic generation.
-4. **Teacher oversight:** Teachers oversee scans and hold final authority—a teacher's approval or override always takes precedence over the model's prediction.
-5. **Explore in 3D:** Accepted concepts let students travel to the corresponding `solaria:<class>` dimension and fly around a full-size spherical voxel model centred at the origin.
+1. **Solaria Academy (`solariamod:intro_hub`):** When enabled or enrolled by the teacher (`/solaria intro enable` or `/solaria intro enroll <players>`), students complete a 3-room Orbit Builder intro mission to unlock `Scan a drawing` (or teachers can unlock scanning directly via `/solaria intro unlock`).
+2. **Draw, capture & relay:** Students sketch an astronomy concept on paper, open the **Scanner Menu** (`Scan a drawing`, `Take a quiz`, and Training HUD toggle) using `solariamod:scanner` or `/solariascan`, and capture a frame with Windows webcam capture. The client uploads chunks to the Minecraft host server, which relays the image over loopback HTTP (`127.0.0.1`, Bearer-token authenticated) to `SolariaAI`.
+3. **Clean & classify:** `SolariaAI` perspective-warps the page, runs 7 ordered quality checks, normalizes lighting, and runs ONNX Runtime inference (`mobilenet_v3_small` default backbone, 10 classes, `0.60` confidence threshold—predictions below threshold return `unknown`). When running in `--mock` mode without a trained model, both the Scanner UI and Teacher Console display explicit `"Synthetic result, not real recognition"` warning banners.
+4. **Dual confirmation & teacher authority:** The student confirms the prediction (`Yes, this is correct`), while the teacher reviews, approves, or overrides scans in the ceramic-slate Teacher Console (`Student Scans` tab). The host polls and acknowledges the review state (`Ready`), and the student clicks **Build** to travel.
+5. **Explore in 3D, learn & return:** Travel places the student in Creative flight inside `solariamod:<class>` around a full-scale voxel sphere (with ring systems on Saturn, Uranus, and Neptune). Each body features a labeled **Internal Structure** stratigraphic column to the east (`+X`), and `solariamod:moon` adds an 8-sphere **Moon Phases** gallery to the west (`-X`). Students track visited bodies out of 10 on their **Star Chart** (`/solaria intro chart`), earn **Explorer** advancements, read the **Oracle Index** in-game astronomy wiki, complete **In-game Quizzes** (10 body banks of 12 questions each, 8-question sessions, teacher-overridable via config), and run `/solaria return` to restore their saved lesson location and game mode.
+
+## Model Training Visualization
+
+`SolariaAI` and `SolariaMC` also surface the classifier training process directly to the classroom:
+
+- **Teacher Console (`Model Training` tab):** Supports **`Classroom Demo`** (PyTorch-free simulated learning curves using real or synthetic thumbnails) and **`Real PyTorch`** training jobs over `/v1/training/*` endpoints (defined in [`training_v1.schema.json`](SolariaAI/docs/schemas/training_v1.schema.json)).
+- **Two views:** **`Classroom View`** (phase stepper, epoch scrubber/playback, tracked sample thumbnails, accuracy journey, dataset balance, and 5-step pipeline/augmentation showcase) and **`Developer Diagnostics`** (loss/accuracy/F1 charts, interactive 10x10 confusion matrix, coverage vs. accuracy, per-class metrics, misclassified samples, and hyperparameters).
+- **Sample dataset:** [`SolariaAI/TrainingDataset/`](SolariaAI/TrainingDataset/) contains 80 `.jpg` drawings across 10 per-class folders (8 per class).
+- **In-game Training HUD:** On the host, `HostTrainingPoller` polls `/v1/training/status` and pushes updates to clients, where `TrainingHudOverlay` renders a live top-right status pill during training (toggleable from the Scanner Menu or `/solariatraining hide|show`).
 
 ## Core Design Goals & Principles
 
-- **Strict AI boundary:** `SolariaMC` never embeds ML models or inference libraries. `SolariaAI` runs as an independent local process on the teacher's machine, authenticated with a startup bearer token over loopback HTTP.
-- **Aligned class contract:** Ten lowercase astronomy classes—`sun`, `earth`, `moon`, `mars`, `jupiter`, `venus`, `saturn`, `uranus`, `neptune`, and `mercury`—are shared identically between the model metadata and the mod's dimensions (`solaria:<class>`).
-- **Classroom privacy:** All processing stays on the local classroom network and the teacher's machine, with no cloud services or external uploads, and participant codes used instead of student usernames in logs.
-- **Educational focus:** Students explore planetary and solar scale through Creative-mode flight in dedicated dimensions designed around each celestial body.
+- **Strict AI boundary:** `SolariaMC` never embeds ML models or inference libraries. `SolariaAI` runs as an independent local process on the teacher's machine, authenticated with a startup Bearer token (`SOLARIA_STARTUP_TOKEN` / `SOLARIA_STARTUP_TOKEN_FILE`) over loopback HTTP.
+- **Aligned class contract:** Ten lowercase astronomy classes—`earth`, `moon`, `mercury`, `venus`, `mars`, `jupiter`, `saturn`, `uranus`, `neptune`, and `sun`—are shared identically between `SolariaAI` model metadata and `SolariaMC` dimensions (`solariamod:<class>`), alongside the `solariamod:intro_hub` Academy dimension.
+- **Teacher authority & safety:** Quality checks gate unusable captures, low-confidence predictions fall back to `unknown`, `--mock` mode surfaces explicit synthetic-result warnings, and teacher approvals or overrides in the Teacher Console always take precedence.
+- **Classroom privacy:** All webcam capture, inference, and training stay on the local classroom network and the teacher's machine with no cloud services or external uploads, using pseudonymous participant codes and request IDs in place of student usernames.
 
+## Documentation
+
+| Document / Folder | Purpose |
+|---|---|
+| [`SolariaAI/TEACHER_GUIDE.md`](SolariaAI/TEACHER_GUIDE.md) | Teacher setup, running `SolariaAI`, Teacher Console workflows, and classroom operations. |
+| [`SolariaAI/STUDENT_GUIDE.md`](SolariaAI/STUDENT_GUIDE.md) | Student guide for drawing, scanning, and in-game exploration. |
+| [`SolariaAI/docs/schemas/`](SolariaAI/docs/schemas/) | JSON schemas for the HTTP API and model contracts, including [`runtime_v1.schema.json`](SolariaAI/docs/schemas/runtime_v1.schema.json) and [`training_v1.schema.json`](SolariaAI/docs/schemas/training_v1.schema.json). |
+| [`SolariaMC/wiki/`](SolariaMC/wiki/) | Oracle Index in-game astronomy wiki pages and internal-structure diagrams ([`_homepage.mdx`](SolariaMC/wiki/_homepage.mdx)). |

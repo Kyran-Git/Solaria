@@ -13,7 +13,7 @@ import java.util.Map;
  * ResourceKey constants for the ten Solaria planet dimensions.
  *
  * <p>Each class in {@link AstronomyClass} gets its own dedicated dimension
- * {@code solaria:<class-id>} (e.g. {@code solaria:earth}, {@code solaria:mercury}).
+ * {@code solariamod:<class-id>} (e.g. {@code solariamod:earth}, {@code solariamod:mercury}).
  * The dimension data files are at
  * {@code data/solariamod/dimension/<class-id>.json}.
  *
@@ -39,7 +39,7 @@ public final class SolariaDimensions {
 
 	/**
 	 * Returns the {@link ResourceKey} for the dimension belonging to {@code cls}.
-	 * The key is {@code solaria:<cls.id()>}.
+	 * The key is {@code solariamod:<cls.id()>}.
 	 */
 	public static ResourceKey<Level> keyFor(AstronomyClass cls) {
 		return KEYS.get(cls);

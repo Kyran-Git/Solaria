@@ -5,11 +5,11 @@
 	"name": "SolariaMod",
 	"description": "Teacher-reviewed astronomy drawings brought into Minecraft as 3D structures.",
 	"authors": [
-		"Me!"
+		"Kyran-Git"
 	],
 	"contact": {
 		"homepage": "https://modrinth.com/mod/solaria-niklauscareer",
-		"sources": "https://github.com/FabricMC/fabric-example-mod"
+		"sources": "https://github.com/Kyran-Git/Solaria"
 	},
 	"license": "CC0-1.0",
 	"icon": "assets/solariamod/icon.png",

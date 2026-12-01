@@ -2,21 +2,26 @@
 
 Welcome to the **Solaria** wiki!
 
-Solaria is a Fabric mod for Minecraft 26.1.2. This wiki is the single place where every
-block, item and mechanic added by the mod is documented.
+Solaria is a Fabric mod (`solariamod`) for Minecraft `26.1.2` that turns paper astronomy drawings into interactive 3D exploration in the classroom. Students sketch a celestial body on paper, scan it with the **Solaria Scanner** (`solariamod:scanner`), and—after student confirmation and teacher review—travel into a dedicated dimension to explore the body in Creative flight, study its internal structure, take in-game quizzes, and return to class.
 
-It is written in the [Sinytra Wiki](https://moddedmc.wiki) format, which means it can be read
+This wiki is written in the [Sinytra Wiki](https://moddedmc.wiki) format, which means it can be read:
 
 * on the web, and
 * directly in game through the [Oracle Index](https://modrinth.com/mod/oracle-index) viewer.
 
 ## Where to start
 
-* **Documentation** – guides that explain how to install the mod and how its systems work.
-* **Content** – reference pages for the individual blocks, items and entities.
+* **Documentation** – [Introduction](/docs/introduction) covers mod requirements, wiki layout, and Solaria's core in-game systems.
+* **Astronomy** – classroom reference pages organized into **Stars** (The Sun), **Planets** (Mercury through Neptune), and **Moons** (The Moon and Moon Phases).
+
+## How Solaria works in-game
+
+* **Solaria Academy (`solariamod:intro_hub`):** An optional 3-room Orbit Builder intro mission (enabled or enrolled by the teacher) that unlocks drawing scans. Track your visited worlds out of 10 on your **Star Chart** (`/solaria intro chart`).
+* **Scanner Menu (`solariamod:scanner` / `/solariascan`):** Opens the ceramic-slate menu to **Scan a drawing**, **Take a quiz**, or toggle the live **Training HUD**.
+* **10 Celestial Body Dimensions (`solariamod:<class>`):** Explore full-scale voxel worlds for `sun`, `mercury`, `venus`, `earth`, `moon`, `mars`, `jupiter`, `saturn`, `uranus`, and `neptune` in Creative flight (earning an **Explorer** advancement for each body).
+* **3D Learning Structures:** Fly east (`+X`) in any celestial dimension to inspect its labeled **Internal Structure** column, and fly west (`-X`) inside `solariamod:moon` to explore the 8-sphere **Moon Phases** gallery.
+* **In-game Quizzes & Return:** Test your knowledge with 8-question quizzes via the Scanner Menu or `/solaria quiz <body_id>`, and use `/solaria return` to go back to your saved classroom position and game mode.
 
 ## Contributing
 
-The wiki source lives in the `wiki/` directory of the mod repository. Pages are plain
-Markdown (`.mdx`) files, so fixing a typo or adding a missing page is as easy as editing a
-text file.
+The wiki source lives in the `SolariaMC/wiki/` directory of the repository. Pages are plain Markdown (`.mdx`) files, so fixing a typo or updating a page is as easy as editing a text file and running `wikiStructureTest`.

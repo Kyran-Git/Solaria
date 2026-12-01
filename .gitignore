@@ -107,7 +107,7 @@ SolariaMC/run/.fabric/
 # The files stay on disk; they are simply untracked (git rm --cached) so a
 # clone of the remote does not contain them.
 # Note: *.md does not match *.mdx, so the Oracle Index wiki sources under
-# SolariaMC/wiki/ and SolariaMC/Astronomy-wiki/ remain tracked.
+# SolariaMC/wiki/ remain tracked.
 *.md
 /SolariaAI/DOCKER_TESTING.txt
 /SolariaAI/DOCKER_SERVICE.txt

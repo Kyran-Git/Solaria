@@ -7,7 +7,7 @@ package net.kyrangit.solaria.blueprint;
  * <p>Ids are all lowercase wire-format strings and must match the dataset folder names,
  * the model metadata, and the service's {@code classes} list byte-for-byte.
  *
- * <p>Each class maps to an individual explorable dimension {@code solaria:<id>}.
+ * <p>Each class maps to an individual explorable dimension {@code solariamod:<id>}.
  */
 public enum AstronomyClass {
 	SUN("sun"),

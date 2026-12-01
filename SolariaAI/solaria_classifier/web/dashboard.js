@@ -259,7 +259,7 @@
       : `${records.length} ${records.length === 1 ? "scan" : "scans"} · ${groups.length} ${groups.length === 1 ? "player" : "players"}`);
     el("feed-empty").hidden = records.length > 0;
     text("feed-empty", token && health
-      ? "Waiting for in-game scan submissions. Minecraft integration is not wired yet."
+      ? "Waiting for in-game scan submissions from Minecraft. Approved scans unlock Build travel once both student and teacher confirm."
       : "Connect to monitor scans. No sample or student results are fabricated.");
 
     groups.forEach((group, idx) => {
