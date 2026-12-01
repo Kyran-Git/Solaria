@@ -13,15 +13,13 @@ import net.minecraft.world.level.Level;
 import java.util.function.Consumer;
 
 /**
- * Phase 4 camera. Right-click opens the scanner menu on the client, where the
- * student chooses between scanning a drawing and taking a quiz.
+ * Solaria Scanner item. Right-click opens the scanner menu on the client, where
+ * the student chooses between scanning a drawing and taking a quiz.
  *
- * <p>Capture, upload, and classification are not wired yet; the screen's
- * state machine ({@code ScanState}) makes that explicit instead of
- * pretending a scan succeeded. This item exists so the full gameplay path
- * -- holding a camera, right-clicking, seeing an actionable UI -- works end
- * to end today, and so later phases just need to swap the body of the
- * state transitions.
+ * <p>Scanning captures a drawing from the student's webcam, uploads it in chunks
+ * to the host server for relay to the local SolariaAI service, and coordinates
+ * student confirmation and teacher-reviewed planet travel via
+ * {@link net.kyrangit.solaria.scan.ScanState}.
  *
  * <p>The actual screen class lives in the client source set; the common
  * side only knows that there is a request-to-open signal. We send that
@@ -44,7 +42,7 @@ public final class ScannerItem extends Item {
 			requestOpenScannerScreen();
 			return InteractionResult.SUCCESS;
 		}
-		// Server side: nothing to validate yet (no upload path); let the client open the GUI.
+		// Server side: scanning, Academy gating, and upload relay run over client-server packets.
 		return InteractionResult.CONSUME;
 	}
 

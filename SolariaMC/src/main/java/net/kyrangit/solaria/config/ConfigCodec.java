@@ -86,7 +86,7 @@ public final class ConfigCodec {
 
 	private static void checkFields(JsonObject object, Set<String> allowed) throws ConfigException {
 		if (!allowed.containsAll(object.keySet())) {
-			throw new ConfigException("Remove unknown settings from solariamod.json; see docs/CONFIGURATION.md for supported fields.");
+			throw new ConfigException("Remove unknown settings from solariamod.json; see SolariaAI/TEACHER_GUIDE.md for supported fields.");
 		}
 	}
 

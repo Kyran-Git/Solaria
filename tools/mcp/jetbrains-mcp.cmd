@@ -8,7 +8,7 @@ rem  then runs the IDE's own stdio<->SSE bridge with the IDE's bundled Java.
 rem
 rem  Usage:   jetbrains-mcp.cmd            (stdio MCP server)
 rem           jetbrains-mcp.cmd --check    (print diagnostics and exit)
-rem  See tools\mcp\README.md for overrides.
+rem  See tools\mcp\resolve-jetbrains-mcp.ps1 for optional environment overrides.
 rem ---------------------------------------------------------------------------
 setlocal
 
