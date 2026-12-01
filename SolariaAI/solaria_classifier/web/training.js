@@ -1089,7 +1089,7 @@
 
     const nodes = [];
 
-    // Horizontal grid lines and Y-axis ticks (12px font)
+    // Horizontal grid lines and Y-axis ticks (13px font)
     const ySteps = yMax === 0.6 ? 3 : 4;
     for (let i = 0; i <= ySteps; i++) {
       const val = (i / ySteps) * yMax;
@@ -1106,14 +1106,14 @@
         y: y.toFixed(1),
         "text-anchor": "end",
         "dominant-baseline": "middle",
-        "font-size": 12,
+        "font-size": 13,
         class: "acc-axis-label",
       });
       lbl.textContent = `${Math.round(val * 100)}%`;
       nodes.push(lbl);
     }
 
-    // X-axis epoch labels (12px font)
+    // X-axis epoch labels (13px font)
     const xStep = Math.max(1, Math.ceil(totalX / 5));
     const xTicks = [];
     for (let e = 1; e <= totalX; e += xStep) {
@@ -1132,7 +1132,7 @@
         x: x.toFixed(1),
         y: H - 10,
         "text-anchor": "middle",
-        "font-size": 12,
+        "font-size": 13,
         class: "acc-axis-label",
       });
       xLbl.textContent = String(tickEp);
@@ -1149,12 +1149,24 @@
       "stroke-dasharray": "5 4",
       class: "acc-chance-line",
     }));
-    const chanceLabelY = chanceY - 6 < pad.top + 14 ? chanceY + 15 : chanceY - 6;
+    const rightTail = epochs.slice(Math.floor(epochs.length * 0.5));
+    const labelCollidesAbove = rightTail.some((ep) => {
+      for (const v of [ep.val_accuracy, ep.train_accuracy]) {
+        if (typeof v !== "number" || !Number.isFinite(v)) continue;
+        const py = yForVal(v);
+        if (py >= chanceY - 26 && py <= chanceY + 4) return true;
+      }
+      return false;
+    });
+    let chanceLabelY = chanceY - 7;
+    if (chanceLabelY < pad.top + 14 || (labelCollidesAbove && chanceY + 17 <= pad.top + plotH - 2)) {
+      chanceLabelY = chanceY + 17;
+    }
     const chanceText = createSvgElement(svg, "text", {
       x: pad.left + plotW - 2,
       y: chanceLabelY.toFixed(1),
       "text-anchor": "end",
-      "font-size": 12,
+      "font-size": 13,
       class: "acc-chance-label",
     });
     chanceText.textContent = `Random guessing (${chancePct})`;
@@ -1376,6 +1388,7 @@
 
     if (splitSvg) {
       splitSvg.setAttribute("viewBox", "0 0 300 20");
+      splitSvg.setAttribute("preserveAspectRatio", "none");
       if (totalCount > 0) {
         const wTrain = (trainCount / totalCount) * 300;
         const wVal = (valCount / totalCount) * 300;
@@ -2151,8 +2164,9 @@
         followLive = true;
         const followCb = el("scrubber-follow");
         if (followCb) followCb.checked = true;
-      } else if (!selectedRunId && runsList.length) {
-        selectedRunId = runsList[0].run_id;
+      } else if (!selectedRunId || !runsList.some((r) => r.run_id === selectedRunId)) {
+        selectedRunId = runsList.length ? runsList[0].run_id : "";
+        if (!selectedRunId) currentRun = null;
       }
     } else if (!firstError && runsRes.reason) {
       firstError = runsRes.reason.message || "Could not load training runs.";
@@ -2261,7 +2275,16 @@
   if (btnToggleSettings) {
     btnToggleSettings.addEventListener("click", () => {
       if (!connected) return;
-      setSettingsOpen(!settingsOpen);
+      const nextOpen = !settingsOpen;
+      setSettingsOpen(nextOpen);
+      if (nextOpen) {
+        const modeInput = el("train-mode");
+        const runSelect = el("train-run-select");
+        const closeBtn = el("btn-close-settings");
+        if (modeInput && !modeInput.disabled) modeInput.focus();
+        else if (runSelect && !runSelect.disabled) runSelect.focus();
+        else if (closeBtn) closeBtn.focus();
+      }
     });
   }
 
@@ -2274,17 +2297,14 @@
     });
   }
 
-  const settingsPanelEl = el("train-settings-panel");
-  if (settingsPanelEl) {
-    settingsPanelEl.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && settingsOpen) {
-        event.preventDefault();
-        setSettingsOpen(false);
-        const toggleBtn = el("btn-toggle-settings");
-        if (toggleBtn && !toggleBtn.disabled) toggleBtn.focus();
-      }
-    });
-  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && settingsOpen) {
+      event.preventDefault();
+      setSettingsOpen(false);
+      const toggleBtn = el("btn-toggle-settings");
+      if (toggleBtn && !toggleBtn.disabled) toggleBtn.focus();
+    }
+  });
 
   const refreshBtn = el("train-refresh");
   if (refreshBtn) {
