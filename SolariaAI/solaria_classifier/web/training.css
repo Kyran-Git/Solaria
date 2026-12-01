@@ -947,12 +947,14 @@ progress::-moz-progress-bar {
   color: var(--solaria-ink-muted);
 }
 
-.epoch-grid-axis-ticks {
+.epoch-grid-axis-ticks,
+.epoch-grid-axis-labels {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex: 1;
   min-width: 0;
+  gap: 8px;
 }
 
 /* Accuracy SVG chart & legend */
@@ -1259,12 +1261,56 @@ progress::-moz-progress-bar {
   border: 2px dashed var(--solaria-cyan);
 }
 
+.how-step-frame.how-step-frame-pred,
 .how-step-frame.is-prediction {
   background: var(--solaria-card-bg);
   color: var(--solaria-ink);
-  padding: 10px;
+  border-color: var(--solaria-card-border);
+  padding: 12px;
+  aspect-ratio: auto;
+  min-height: 160px;
+  max-width: 100%;
   align-items: stretch;
   justify-content: center;
+}
+
+.how-pred-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.how-pred-list .conf-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  gap: 4px 8px;
+  font-size: 13px;
+}
+
+.how-pred-list .conf-label {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  color: var(--solaria-ink);
+}
+
+.how-pred-list .conf-pct {
+  grid-column: 2;
+  grid-row: 1;
+  white-space: nowrap;
+  color: var(--solaria-ink);
+}
+
+.how-pred-list .conf-progress {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  width: 100%;
+  height: 10px;
 }
 
 .how-step-desc {

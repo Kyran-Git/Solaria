@@ -94,7 +94,8 @@ summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--solaria-space-md);
+  flex-wrap: wrap;
+  gap: 10px var(--solaria-space-md);
   padding: 12px 20px;
   margin-bottom: var(--solaria-space-md);
 }
@@ -151,6 +152,7 @@ summary {
   gap: 10px;
   flex-wrap: wrap;
   flex-shrink: 0;
+  max-width: 100%;
 }
 
 .connection-btn {
@@ -158,6 +160,7 @@ summary {
   align-items: center;
   gap: 9px;
   min-height: 44px;
+  max-width: 100%;
   padding: 8px 14px;
   border-radius: var(--solaria-radius-btn);
   border: 1px solid var(--solaria-panel-outline);
@@ -1168,8 +1171,20 @@ footer {
     gap: 10px;
   }
 
+  .brand {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
   .masthead-actions {
     position: static;
+    max-width: 100%;
+  }
+
+  .connection-btn {
+    white-space: normal;
+    text-align: left;
+    overflow-wrap: anywhere;
   }
 
   .connection-popover {
