@@ -5,6 +5,7 @@ import net.kyrangit.solaria.client.ui.UiLayoutMetrics.MenuLayout;
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics.QuizLayout;
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics.Rect;
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics.ScannerLayout;
+import net.kyrangit.solaria.client.ui.UiLayoutMetrics.TrainingHudLayout;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +28,7 @@ public final class UiLayoutTests {
 				verifyQuizModes(w, h, tag);
 				verifyScanner(w, h, tag);
 				verifyMenus(w, h, tag);
+				verifyTrainingHud(w, h, tag);
 			}
 		}
 
@@ -171,6 +173,30 @@ public final class UiLayoutTests {
 			pickerBoxes.add(r);
 		}
 		checkNoOverlaps(pickerBoxes, tag + " menuPicker");
+	}
+
+	private static void verifyTrainingHud(int w, int h, String tag) {
+		for (boolean running : new boolean[]{true, false}) {
+			TrainingHudLayout base = TrainingHudLayout.compute(w, h, running, false);
+			TrainingHudLayout withEffects = TrainingHudLayout.compute(w, h, running, true);
+			for (TrainingHudLayout hud : new TrainingHudLayout[]{base, withEffects}) {
+				Rect p = hud.panel();
+				check(p.x() >= 4 && p.right() <= w - 4, tag + " trainingHud horizontal bounds");
+				check(p.y() >= 4 && p.bottom() <= h - 4, tag + " trainingHud vertical bounds");
+				check(p.right() == w - 6, tag + " trainingHud top-right aligned");
+				check(p.width() >= 156 && p.width() <= 184, tag + " trainingHud compact width=" + p.width());
+				check(p.height() == (running ? 34 : 24), tag + " trainingHud compact height=" + p.height());
+				check(p.bottom() <= (h / 2) - 10, tag + " trainingHud clears center crosshair");
+				check(p.bottom() <= h - 42, tag + " trainingHud clears hotbar");
+				if (running) {
+					check(hud.progressBar() != null, tag + " trainingHud progressBar present");
+					checkInside(p, hud.progressBar(), 100, 4, tag + " trainingHud progressBar");
+				} else {
+					check(hud.progressBar() == null, tag + " trainingHud progressBar omitted when not running");
+				}
+			}
+			check(withEffects.panel().y() > base.panel().y(), tag + " trainingHud offsets below active potion icons");
+		}
 	}
 
 	private static void checkCenteredBounds(Rect panel, int w, int h, String label) {

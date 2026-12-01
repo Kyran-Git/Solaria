@@ -1,0 +1,916 @@
+/* Model Training workspace styles for the Solaria Teacher Console.
+ * Consumes local CSS custom properties from /assets/tokens.css (100% offline). */
+
+.training-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: var(--solaria-space-md);
+  margin-bottom: var(--solaria-space-md);
+}
+
+.training-audience-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--solaria-space-md);
+}
+
+.training-toolbar-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.train-run-select {
+  width: auto;
+  min-width: 220px;
+  max-width: 320px;
+}
+
+/* Audience mode segmented toggle */
+.audience-toggle {
+  display: inline-flex;
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
+  background: var(--solaria-well-light);
+  padding: 2px;
+  gap: 2px;
+}
+
+.audience-btn {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--solaria-ink);
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: none;
+}
+
+.audience-btn:hover:not([aria-pressed="true"]):not(:disabled) {
+  background: var(--solaria-row-hover);
+}
+
+.audience-btn[aria-pressed="true"] {
+  background: linear-gradient(180deg, var(--solaria-cta-top), var(--solaria-cta-bot));
+  color: var(--solaria-cta-ink);
+  border-color: var(--solaria-cta-border);
+  box-shadow:
+    inset 0 1px 0 var(--solaria-cta-hi),
+    inset 0 -1px 0 var(--solaria-cta-lip);
+}
+
+.training-pill.is-demo {
+  background: var(--solaria-demo-bg);
+  color: var(--solaria-demo-ink);
+  border-color: var(--solaria-demo-border);
+}
+
+.training-pill.is-demo::before {
+  background: var(--solaria-demo-border);
+}
+
+.training-pill.is-ready {
+  background: var(--solaria-badge-ok-bg);
+  color: var(--solaria-badge-ok-ink);
+  border-color: var(--solaria-badge-ok-border);
+}
+
+.training-pill.is-ready::before {
+  background: var(--solaria-dot-ok);
+}
+
+/* Training starter form */
+.training-starter-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.starter-primary-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.starter-field {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.starter-field-narrow {
+  flex: 0 1 110px;
+  min-width: 96px;
+}
+
+.starter-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.train-mode-note {
+  margin: 0;
+}
+
+.training-advanced {
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.training-advanced summary {
+  font-weight: 700;
+  color: var(--solaria-ink-link);
+}
+
+.advanced-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+/* Live Phase Stepper & Progress Banner */
+.training-progress-banner {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.phase-stepper {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.phase-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--solaria-radius-control);
+  border: 1px solid var(--solaria-well-sh);
+  background: var(--solaria-panel-bg);
+  color: var(--solaria-ink-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.phase-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--solaria-well-light);
+  color: var(--solaria-ink);
+  border: 1px solid var(--solaria-well-sh);
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.phase-step.is-active {
+  background: var(--solaria-phase-active-bg);
+  color: var(--solaria-phase-active-ink);
+  border-color: var(--solaria-phase-active-border);
+  box-shadow: inset 3px 0 0 var(--solaria-cyan);
+}
+
+.phase-step.is-active .phase-step-index {
+  background: var(--solaria-cta-top);
+  color: var(--solaria-cta-ink);
+  border-color: var(--solaria-cta-border);
+}
+
+.phase-step.is-done {
+  background: var(--solaria-badge-ok-bg);
+  color: var(--solaria-badge-ok-ink);
+  border-color: var(--solaria-badge-ok-border);
+}
+
+.phase-step.is-done .phase-step-index {
+  background: var(--solaria-dot-ok);
+  color: var(--solaria-cta-ink);
+  border-color: var(--solaria-badge-ok-border);
+}
+
+.phase-step.is-stopped {
+  background: var(--solaria-notice-warn-bg);
+  color: var(--solaria-notice-warn-ink);
+  border-color: var(--solaria-notice-warn-border);
+}
+
+.progress-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+progress {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 12px;
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
+  background: var(--solaria-input-bg);
+  overflow: hidden;
+}
+
+progress::-webkit-progress-bar {
+  background: var(--solaria-input-bg);
+}
+
+progress::-webkit-progress-value {
+  background: linear-gradient(180deg, var(--solaria-cta-top), var(--solaria-cta-bot));
+}
+
+progress::-moz-progress-bar {
+  background: var(--solaria-cta-top);
+}
+
+.progress-pct {
+  min-width: 42px;
+  text-align: right;
+  font-size: 12.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--solaria-ink);
+}
+
+.progress-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.phase-explanation {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--solaria-ink);
+  flex: 1 1 280px;
+}
+
+.progress-readouts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0;
+  flex-wrap: wrap;
+}
+
+.progress-readouts > div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.progress-readouts dt {
+  color: var(--solaria-ink-well-muted);
+  font-weight: 650;
+}
+
+.progress-readouts dd {
+  margin: 0;
+  color: var(--solaria-ink);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+#train-error-banner {
+  margin: 10px 0 0;
+}
+
+/* Watch the AI Learn Hero Panel */
+.scrubber-controls {
+  gap: 10px;
+}
+
+.follow-live-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--solaria-ink);
+  cursor: pointer;
+}
+
+.follow-live-label input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  box-shadow: none;
+}
+
+.scrubber-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+#epoch-scrubber {
+  flex: 1 1 240px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  accent-color: var(--solaria-cta-top);
+}
+
+.scrubber-metrics {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--solaria-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.empty-state {
+  margin: 0;
+  padding: 18px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--solaria-ink-well-muted);
+}
+
+.tracked-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  gap: 12px;
+}
+
+.sample-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--solaria-review-bg);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
+  box-shadow:
+    inset 1px 1px 0 var(--solaria-bevel-hi),
+    inset -1px -1px 0 var(--solaria-bevel-sh);
+}
+
+.sample-card.is-correct {
+  border-left: 4px solid var(--solaria-dot-ok);
+}
+
+.sample-card.is-learning {
+  border-left: 4px solid var(--solaria-demo-border);
+}
+
+.sample-card-top {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.sample-thumb-frame {
+  width: 68px;
+  height: 68px;
+  flex-shrink: 0;
+  padding: 3px;
+  background: var(--solaria-viewport-bg);
+  border: 2px solid var(--solaria-cyan);
+  border-radius: var(--solaria-radius-control);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sample-thumb-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.sample-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sample-true {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--solaria-ink);
+}
+
+.sample-guess {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--solaria-ink-muted);
+}
+
+.sample-top3 {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.conf-row {
+  display: grid;
+  grid-template-columns: minmax(66px, auto) 1fr 44px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.conf-label {
+  font-weight: 700;
+  color: var(--solaria-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conf-progress {
+  height: 8px;
+}
+
+.conf-row.is-true .conf-progress::-webkit-progress-value {
+  background: var(--solaria-dot-ok);
+}
+
+.conf-row.is-true .conf-progress::-moz-progress-bar {
+  background: var(--solaria-dot-ok);
+}
+
+.conf-pct {
+  text-align: right;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--solaria-ink-muted);
+}
+
+/* Two-column classroom & developer grids */
+.classroom-grid-2,
+.dev-charts-grid,
+.dev-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--solaria-space-md);
+  align-items: start;
+}
+
+.chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--solaria-ink-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 14px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid var(--solaria-panel-outline);
+}
+
+.swatch-warmup {
+  background: var(--solaria-chart-warmup-band);
+}
+
+.swatch-finetune {
+  background: var(--solaria-chart-finetune-band);
+}
+
+.legend-line {
+  width: 16px;
+  height: 3px;
+  border-radius: 1px;
+}
+
+.line-val {
+  background: var(--solaria-chart-val);
+}
+
+.line-train {
+  background: var(--solaria-chart-train);
+}
+
+.line-f1 {
+  background: var(--solaria-chart-f1);
+}
+
+.line-loss-val {
+  background: var(--solaria-chart-loss-val);
+}
+
+.canvas-wrap {
+  padding: 8px;
+  background: var(--solaria-chart-bg);
+}
+
+.canvas-wrap canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.chart-caption {
+  margin: 8px 0 0;
+}
+
+.balance-note {
+  margin: 0 0 8px;
+}
+
+.split-totals {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--solaria-ink);
+}
+
+.split-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.split-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.split-dot-train {
+  background: var(--solaria-split-train);
+}
+
+.split-dot-val {
+  background: var(--solaria-split-val);
+}
+
+.split-dot-test {
+  background: var(--solaria-split-test);
+}
+
+/* How Solaria Sees a Drawing */
+.pipeline-strip {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pipeline-step {
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--solaria-cta-top);
+  color: var(--solaria-cta-ink);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.step-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--solaria-ink);
+}
+
+.step-desc {
+  font-size: 11.5px;
+  color: var(--solaria-ink-well-muted);
+  line-height: 1.4;
+}
+
+.subsection-heading {
+  margin: 0 0 4px;
+  font-size: 13.5px;
+  font-weight: 750;
+  color: var(--solaria-ink);
+}
+
+.aug-showcase {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.aug-row {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aug-row-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--solaria-ink);
+}
+
+.aug-frames {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.aug-frame-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  text-align: center;
+}
+
+.aug-frame-item img {
+  width: 72px;
+  height: 72px;
+  padding: 3px;
+  background: var(--solaria-viewport-bg);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
+  object-fit: contain;
+}
+
+.aug-frame-item.is-original img {
+  border: 2px solid var(--solaria-cyan);
+}
+
+.aug-caption {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--solaria-ink-well-muted);
+  line-height: 1.3;
+}
+
+/* Confusion matrix & developer tables */
+.cm-inspector {
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--solaria-ink);
+}
+
+.table-scroll {
+  overflow-x: auto;
+  padding: 6px;
+}
+
+.cm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-table th,
+.cm-table td {
+  border: 1px solid var(--solaria-divider-top);
+  padding: 4px 5px;
+  text-align: center;
+}
+
+.cm-table th {
+  background: var(--solaria-panel-bg);
+  color: var(--solaria-ink);
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.cm-table th.cm-row-head {
+  text-align: left;
+  padding: 4px 7px;
+}
+
+.cm-cell {
+  cursor: pointer;
+  font-weight: 750;
+  min-width: 28px;
+  transition: outline 0.1s ease;
+}
+
+.cm-cell.cm-0 {
+  background: var(--solaria-cm-0-bg);
+  color: var(--solaria-cm-0-ink);
+}
+
+.cm-cell.cm-1 {
+  background: var(--solaria-cm-1-bg);
+  color: var(--solaria-cm-1-ink);
+}
+
+.cm-cell.cm-2 {
+  background: var(--solaria-cm-2-bg);
+  color: var(--solaria-cm-2-ink);
+}
+
+.cm-cell.cm-3 {
+  background: var(--solaria-cm-3-bg);
+  color: var(--solaria-cm-3-ink);
+}
+
+.cm-cell.cm-4 {
+  background: var(--solaria-cm-4-bg);
+  color: var(--solaria-cm-4-ink);
+}
+
+.cm-cell.cm-5 {
+  background: var(--solaria-cm-5-bg);
+  color: var(--solaria-cm-5-ink);
+}
+
+.cm-cell.cm-diag {
+  box-shadow: inset 0 0 0 2px var(--solaria-cta-border);
+}
+
+.cm-cell.cm-off {
+  box-shadow: inset 0 0 0 1px var(--solaria-notice-warn-border);
+}
+
+.cm-cell:focus-visible,
+.cm-cell.is-selected {
+  outline: 2px solid var(--solaria-focus-on-light);
+  outline-offset: -2px;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table th,
+.data-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--solaria-divider-top);
+  text-align: left;
+}
+
+.data-table th {
+  background: var(--solaria-panel-bg);
+  color: var(--solaria-ink);
+  font-weight: 750;
+}
+
+.data-table td.num,
+.data-table th.num {
+  text-align: right;
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.empty-cell {
+  text-align: center;
+  color: var(--solaria-ink-well-muted);
+  font-weight: 600;
+  padding: 14px;
+}
+
+/* Misclassified samples */
+.misclassified-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.misclassified-card {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  background: var(--solaria-review-bg);
+  border: 1px solid var(--solaria-panel-outline);
+  border-left: 4px solid var(--solaria-notice-err-border);
+  border-radius: var(--solaria-radius-control);
+}
+
+.misclassified-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.misclassified-top3 {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 11px;
+  color: var(--solaria-ink-muted);
+}
+
+/* Hyperparams & Warnings */
+.dev-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+}
+
+.dev-kv-grid dt {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--solaria-ink-well-muted);
+}
+
+.dev-kv-grid dd {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  font-weight: 750;
+  color: var(--solaria-ink);
+  font-family: var(--solaria-font-mono);
+}
+
+.warnings-list {
+  margin: 0;
+  padding: 9px 12px 9px 26px;
+  font-size: 12px;
+  color: var(--solaria-ink-well-muted);
+}
+
+@media (max-width: 980px) {
+  .classroom-grid-2,
+  .dev-charts-grid,
+  .dev-matrix-grid,
+  .advanced-grid,
+  .dev-kv-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pipeline-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .phase-stepper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .pipeline-strip,
+  .phase-stepper,
+  .aug-showcase {
+    grid-template-columns: 1fr;
+  }
+
+  .aug-frames {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .train-run-select {
+    min-width: 0;
+    width: 100%;
+  }
+}

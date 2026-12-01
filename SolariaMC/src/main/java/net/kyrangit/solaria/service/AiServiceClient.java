@@ -5,6 +5,7 @@ import net.kyrangit.solaria.config.ConfigCodec;
 import net.kyrangit.solaria.config.ConfigException;
 import net.kyrangit.solaria.config.SolariaConfig;
 import net.kyrangit.solaria.logging.ReasonCode;
+import net.kyrangit.solaria.training.TrainingStatus;
 
 import java.io.ByteArrayOutputStream;
 import java.net.Proxy;
@@ -75,6 +76,10 @@ public final class AiServiceClient implements AutoCloseable {
 
 	public RuntimeResponses.Health health() throws ServiceException {
 		return RuntimeResponses.health(send(request("/v1/health").GET().build()));
+	}
+
+	public TrainingStatus trainingStatus() throws ServiceException {
+		return TrainingStatus.fromJson(send(request("/v1/training/status").GET().build()));
 	}
 
 	/** Student id must be a host-generated pseudonym, not a player name or client-provided field. */

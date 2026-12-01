@@ -96,8 +96,42 @@ def test_dashboard_contains_help_controls_and_local_assets():
             "override-form",
             "override-label",
             "history",
+            "tab-scans",
+            "tab-training",
+            "workspace-scans",
+            "workspace-training",
+            "header-training-badge",
+            "training-tab-badge",
+            "view-classroom",
+            "view-developer",
+            "panel-classroom",
+            "panel-developer",
+            "train-run-select",
+            "train-refresh",
+            "train-start-form",
+            "train-mode",
+            "train-epochs",
+            "train-start-btn",
+            "train-stop-btn",
+            "train-progress-bar",
+            "epoch-scrubber",
+            "scrubber-play",
+            "scrubber-follow",
+            "tracked-gallery",
+            "classroom-acc-canvas",
+            "dataset-balance-canvas",
+            "preprocessing-strip",
+            "augmentation-showcase",
+            "dev-loss-canvas",
+            "dev-acc-canvas",
+            "confusion-matrix-table",
+            "coverage-table",
+            "per-class-table",
+            "misclassified-grid",
         } <= set(parser.ids)
         assert "hidden" not in parser.attrs_by_id["review-panel"]
+        assert "hidden" not in parser.attrs_by_id["workspace-scans"]
+        assert "hidden" in parser.attrs_by_id["workspace-training"]
         assert not {"image-file", "classify", "sample", "scenario"} & set(parser.ids)
         assert b'type="file"' not in body
         assert b"Students scan their drawings in Minecraft" in body
@@ -105,7 +139,9 @@ def test_dashboard_contains_help_controls_and_local_assets():
         assert set(parser.assets) == {
             "/assets/tokens.css",
             "/assets/dashboard.css",
+            "/assets/training.css",
             "/assets/dashboard.js",
+            "/assets/training.js",
         }
         assert b"SOLARIA_STARTUP_TOKEN" in body
         assert b"UNAUTHORIZED" in body
@@ -114,7 +150,10 @@ def test_dashboard_contains_help_controls_and_local_assets():
 def test_teacher_script_matches_markup_and_never_submits_images():
     web = Path(__file__).parents[1] / "solaria_classifier" / "web"
     parser = PageParser()
-    parser.feed((web / "index.html").read_text(encoding="utf-8"))
+    html_text = (web / "index.html").read_text(encoding="utf-8")
+    parser.feed(html_text)
+    assert not re.search(r"\sstyle\s*=", html_text, re.IGNORECASE)
+
     script = (web / "dashboard.js").read_text(encoding="utf-8")
     assert set(re.findall(r'el\("([\w-]+)"\)', script)) <= set(parser.ids)
     assert 'el("mock-warning").hidden = !health.mock;' in script
@@ -124,6 +163,17 @@ def test_teacher_script_matches_markup_and_never_submits_images():
     assert "/v1/classify" not in script
     assert "innerHTML" not in script
     assert "localStorage" not in script and "sessionStorage" not in script
+    assert ".style." not in script
+
+    training_script = (web / "training.js").read_text(encoding="utf-8")
+    assert set(re.findall(r'el\("([\w-]+)"\)', training_script)) <= set(parser.ids)
+    assert "/v1/training/status" in training_script
+    assert "/v1/training/start" in training_script
+    assert "/v1/training/cancel" in training_script
+    assert "/v1/classify" not in training_script
+    assert "innerHTML" not in training_script
+    assert "localStorage" not in training_script and "sessionStorage" not in training_script
+    assert ".style." not in training_script
 
 
 def test_dashboard_assets_are_strictly_offline():
@@ -135,10 +185,21 @@ def test_dashboard_assets_are_strictly_offline():
         "--solaria-cyan",
         "--solaria-focus-on-light",
         "--solaria-focus-on-dark",
+        "--solaria-chart-bg",
+        "--solaria-cm-0-bg",
+        "--solaria-cm-5-bg",
     ):
         assert token in tokens
 
-    for filename, _ in WEB_ASSETS.values():
+    filenames = {filename for filename, _ in WEB_ASSETS.values()} | {
+        "index.html",
+        "tokens.css",
+        "dashboard.css",
+        "dashboard.js",
+        "training.css",
+        "training.js",
+    }
+    for filename in sorted(filenames):
         content = (web / filename).read_text(encoding="utf-8")
         assert not re.search(r"https?://", content, re.IGNORECASE), filename
         if filename.endswith((".html", ".css")):
@@ -205,6 +266,24 @@ def test_dashboard_token_contrast_meets_wcag_aa():
         ("--solaria-notice-ok-ink", "--solaria-notice-ok-bg"),
         ("--solaria-notice-warn-ink", "--solaria-notice-warn-bg"),
         ("--solaria-notice-err-ink", "--solaria-notice-err-bg"),
+        ("--solaria-phase-active-ink", "--solaria-phase-active-bg"),
+        ("--solaria-demo-ink", "--solaria-demo-bg"),
+        ("--solaria-chart-axis", "--solaria-chart-bg"),
+        ("--solaria-chart-train", "--solaria-chart-bg"),
+        ("--solaria-chart-val", "--solaria-chart-bg"),
+        ("--solaria-chart-f1", "--solaria-chart-bg"),
+        ("--solaria-chart-loss-val", "--solaria-chart-bg"),
+        ("--solaria-chart-train", "--solaria-chart-warmup-band"),
+        ("--solaria-chart-val", "--solaria-chart-finetune-band"),
+        ("--solaria-split-ink", "--solaria-split-train"),
+        ("--solaria-split-ink", "--solaria-split-val"),
+        ("--solaria-split-ink", "--solaria-split-test"),
+        ("--solaria-cm-0-ink", "--solaria-cm-0-bg"),
+        ("--solaria-cm-1-ink", "--solaria-cm-1-bg"),
+        ("--solaria-cm-2-ink", "--solaria-cm-2-bg"),
+        ("--solaria-cm-3-ink", "--solaria-cm-3-bg"),
+        ("--solaria-cm-4-ink", "--solaria-cm-4-bg"),
+        ("--solaria-cm-5-ink", "--solaria-cm-5-bg"),
     ]
     for fg, bg in pairs:
         ratio = _wcag_contrast_ratio(tokens[fg], tokens[bg])

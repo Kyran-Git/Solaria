@@ -73,7 +73,32 @@
   "solaria.menu.quiz.pick": "Pick a body to be quizzed on.",
   "solaria.menu.quiz.unavailable": "Quizzes need a Solaria server connection.",
   "solaria.menu.back": "Back",
-  "solaria.menu.close": "Close"
+  "solaria.menu.close": "Close",
+  "solaria.training.hud.running": "Training AI",
+  "solaria.training.hud.completed": "New AI ready",
+  "solaria.training.hud.completed_demo": "Demo complete",
+  "solaria.training.hud.failed": "Training stopped",
+  "solaria.training.hud.accuracy": "%s%% acc",
+  "solaria.training.hud.accuracy_full": "%s%% accuracy",
+  "solaria.training.hud.epoch_counter": "%s/%s",
+  "solaria.training.phase.preparing": "Preparing",
+  "solaria.training.phase.warmup": "Warm-up",
+  "solaria.training.phase.fine_tuning": "Fine-tuning",
+  "solaria.training.phase.evaluating": "Checking",
+  "solaria.training.phase.completed": "Ready",
+  "solaria.training.phase.stopped": "Stopped",
+  "solaria.training.phase.training": "Training",
+  "solaria.training.menu.running": "AI training %s/%s",
+  "solaria.training.menu.running_percent": "AI training %s%%",
+  "solaria.training.menu.completed": "New AI ready",
+  "solaria.training.menu.completed_acc": "New AI ready · %s%%",
+  "solaria.training.menu.completed_demo": "Demo complete",
+  "solaria.training.menu.completed_demo_acc": "Demo complete · %s%%",
+  "solaria.training.menu.failed": "Training stopped",
+  "solaria.training.menu.hide_hud": "Hide HUD",
+  "solaria.training.menu.show_hud": "Show HUD",
+  "solaria.training.command.hidden": "Training indicator hidden. Use /solariatraining show to show it again.",
+  "solaria.training.command.shown": "Training indicator shown."
 }
 
 

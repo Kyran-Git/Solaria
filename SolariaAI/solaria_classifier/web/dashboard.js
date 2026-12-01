@@ -2,13 +2,44 @@
 (() => {
   const el = (id) => document.getElementById(id);
   let token = "", health = null, records = [], selected = null;
-  let busy = false, generation = 0, timer = null;
+  let busy = false, generation = 0, timer = null, activeTab = "scans";
   const playerNumbers = new Map();
   const playerExpanded = new Map();
   const text = (id, value) => { el(id).textContent = value; };
   function notice(message, kind = "") {
     text("notice", message);
     el("notice").className = `notice ${kind}`;
+  }
+  function setTrainingBadge(info) {
+    const headerBadge = el("header-training-badge");
+    const tabBadge = el("training-tab-badge");
+    if (!info || !info.visible) {
+      headerBadge.hidden = true;
+      headerBadge.textContent = "";
+      headerBadge.className = "badge training-header-badge";
+      tabBadge.hidden = true;
+      tabBadge.textContent = "";
+      tabBadge.className = "tab-status-badge";
+      return;
+    }
+    const toneClass = info.tone ? ` is-${info.tone}` : "";
+    headerBadge.hidden = false;
+    headerBadge.textContent = info.text || "";
+    headerBadge.className = `badge training-header-badge${toneClass}`;
+    tabBadge.hidden = false;
+    tabBadge.textContent = info.tabText || info.text || "";
+    tabBadge.className = `tab-status-badge${toneClass}`;
+  }
+  function setActiveTab(tabName) {
+    activeTab = tabName === "training" ? "training" : "scans";
+    const isTraining = activeTab === "training";
+    el("tab-scans").setAttribute("aria-selected", String(!isTraining));
+    el("tab-training").setAttribute("aria-selected", String(isTraining));
+    el("workspace-scans").hidden = isTraining;
+    el("workspace-training").hidden = !isTraining;
+    if (window.SolariaTraining && typeof window.SolariaTraining.onTabChange === "function") {
+      window.SolariaTraining.onTabChange(activeTab);
+    }
   }
   function controls() {
     const connected = Boolean(token && health);
@@ -92,6 +123,10 @@
     text("scan-count", "0 scans");
     text("feed-empty", "Connect to monitor scans. No sample or student results are fabricated.");
     el("feed-empty").hidden = false;
+    setTrainingBadge(null);
+    if (window.SolariaTraining && typeof window.SolariaTraining.onDisconnect === "function") {
+      window.SolariaTraining.onDisconnect();
+    }
     controls();
   }
   async function api(path, options = {}) {
@@ -340,9 +375,24 @@
       if (!entered || entered.length > 256 || !/^[\x20-\x7e]+$/.test(entered)) throw new Error("Enter the exact printable startup token, without Bearer.");
       token = entered;
       try { await refresh(); } catch (error) { disconnect(); throw error; }
+      if (window.SolariaTraining && typeof window.SolariaTraining.onConnect === "function") {
+        window.SolariaTraining.onConnect({ request: api, health, notify: notice, setTrainingBadge });
+      }
       notice("Connected. Monitoring in-game classifications.", "success");
     });
   });
+  el("tab-scans").addEventListener("click", () => setActiveTab("scans"));
+  el("tab-training").addEventListener("click", () => setActiveTab("training"));
+  for (const tabId of ["tab-scans", "tab-training"]) {
+    el(tabId).addEventListener("keydown", (event) => {
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        const next = tabId === "tab-scans" ? "training" : "scans";
+        setActiveTab(next);
+        el(next === "training" ? "tab-training" : "tab-scans").focus();
+      }
+    });
+  }
   el("disconnect").addEventListener("click", () => { disconnect(); notice("Disconnected. Token and classroom results cleared from this page."); });
   el("refresh").addEventListener("click", () => action(refresh));
   el("expand-all").addEventListener("click", () => {

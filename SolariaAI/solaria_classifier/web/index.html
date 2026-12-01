@@ -8,6 +8,8 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/assets/tokens.css">
   <link rel="stylesheet" href="/assets/dashboard.css">
+  <link rel="stylesheet" href="/assets/training.css">
+  <script src="/assets/training.js" defer></script>
   <script src="/assets/dashboard.js" defer></script>
 </head>
 <body>
@@ -19,7 +21,10 @@
       </div>
       <p class="masthead-subtitle">Students scan their drawings in Minecraft. Monitor AI results here and correct a classification when needed.</p>
     </div>
-    <span class="badge" id="connection-badge">Disconnected</span>
+    <div class="masthead-badges">
+      <span class="badge training-header-badge" id="header-training-badge" hidden>Idle</span>
+      <span class="badge" id="connection-badge">Disconnected</span>
+    </div>
   </header>
 
   <noscript><p class="notice warning">Enable JavaScript to monitor and review scans.</p></noscript>
@@ -67,6 +72,12 @@
       </article>
     </section>
 
+    <nav class="workspace-tabs" aria-label="Console workspaces" role="tablist">
+      <button type="button" id="tab-scans" class="workspace-tab" role="tab" aria-selected="true" aria-controls="workspace-scans">Student Scans</button>
+      <button type="button" id="tab-training" class="workspace-tab" role="tab" aria-selected="false" aria-controls="workspace-training">Model Training <span id="training-tab-badge" class="tab-status-badge" hidden></span></button>
+    </nav>
+
+    <section id="workspace-scans" role="tabpanel" aria-labelledby="tab-scans">
     <section class="card workspace-card" aria-label="Student scans workspace">
       <div class="section-heading">
         <h2>Student scan results</h2>
@@ -143,6 +154,306 @@
             <h3 class="history-heading">Teacher override history</h3>
             <ul id="history" class="well"></ul>
           </div>
+        </section>
+      </div>
+    </section>
+    </section>
+
+    <section id="workspace-training" class="training-workspace" role="tabpanel" aria-labelledby="tab-training" hidden>
+      <section class="card training-toolbar-card" aria-label="Training controls and live status">
+        <div class="section-heading">
+          <h2>Model training</h2>
+          <span id="training-mode-badge" class="badge training-pill" hidden>Classroom Demo</span>
+          <span id="training-ready-badge" class="badge training-pill" hidden>Model ready</span>
+          <div class="heading-right training-toolbar-controls">
+            <label for="train-run-select" class="sr-only">Select training run</label>
+            <select id="train-run-select" class="train-run-select" disabled>
+              <option value="">No runs yet</option>
+            </select>
+            <button id="train-refresh" class="text-button" type="button" disabled>Refresh</button>
+            <div class="audience-toggle" role="group" aria-label="Training audience view">
+              <button type="button" id="view-classroom" class="audience-btn" aria-pressed="true">Classroom View</button>
+              <button type="button" id="view-developer" class="audience-btn" aria-pressed="false">Developer Diagnostics</button>
+            </div>
+          </div>
+        </div>
+
+        <p id="train-demo-banner" class="notice warning" hidden>Classroom demo mode: displays real student drawing previews with simulated learning curves. It does not replace the live Minecraft ONNX model.</p>
+
+        <form id="train-start-form" class="training-starter-form">
+          <div class="starter-primary-row">
+            <div class="starter-field">
+              <label for="train-mode">Training mode</label>
+              <select id="train-mode" disabled>
+                <option value="demo">Classroom Demo (fast preview)</option>
+                <option value="real">Real PyTorch (trains checkpoint)</option>
+              </select>
+            </div>
+            <div class="starter-field starter-field-narrow">
+              <label for="train-epochs">Epochs</label>
+              <input id="train-epochs" type="number" min="1" max="30" value="10" disabled required>
+            </div>
+            <div class="starter-actions">
+              <button type="submit" id="train-start-btn" disabled>Start Training</button>
+              <button type="button" id="train-stop-btn" class="secondary" disabled>Stop Training</button>
+            </div>
+          </div>
+
+          <p id="train-mode-note" class="muted small train-mode-note">Connect to inspect dataset availability and PyTorch support.</p>
+
+          <details id="train-advanced" class="well training-advanced">
+            <summary>Advanced settings</summary>
+            <div class="advanced-grid">
+              <div>
+                <label for="train-backbone">Backbone</label>
+                <select id="train-backbone" disabled>
+                  <option value="mobilenet_v3_small">mobilenet_v3_small</option>
+                </select>
+              </div>
+              <div>
+                <label for="train-warmup">Warm-up epochs</label>
+                <input id="train-warmup" type="number" min="0" max="30" value="2" disabled>
+              </div>
+              <div>
+                <label for="train-batch-size">Batch size</label>
+                <input id="train-batch-size" type="number" min="2" max="64" value="16" disabled>
+              </div>
+              <div>
+                <label for="train-seed">Random seed</label>
+                <input id="train-seed" type="number" min="0" max="999999" value="42" disabled>
+              </div>
+            </div>
+          </details>
+        </form>
+
+        <div id="train-progress-banner" class="well training-progress-banner">
+          <ol id="train-phase-stepper" class="phase-stepper" aria-label="Training phases">
+            <li id="phase-step-preparing" class="phase-step" data-stage="preparing">
+              <span class="phase-step-index">1</span>
+              <span class="phase-step-label">Preparing</span>
+            </li>
+            <li id="phase-step-warmup" class="phase-step" data-stage="warmup">
+              <span class="phase-step-index">2</span>
+              <span class="phase-step-label">Warm-up</span>
+            </li>
+            <li id="phase-step-fine-tuning" class="phase-step" data-stage="fine_tuning">
+              <span class="phase-step-index">3</span>
+              <span class="phase-step-label">Fine-tuning</span>
+            </li>
+            <li id="phase-step-ready" class="phase-step" data-stage="ready">
+              <span class="phase-step-index">4</span>
+              <span class="phase-step-label">Ready</span>
+            </li>
+          </ol>
+
+          <div class="progress-meter-row">
+            <progress id="train-progress-bar" value="0" max="100"></progress>
+            <span id="train-progress-pct" class="progress-pct">0%</span>
+          </div>
+
+          <div class="progress-meta-row">
+            <p id="train-phase-text" class="phase-explanation">Connect with your startup token to inspect dataset splits or run a training session.</p>
+            <dl class="progress-readouts">
+              <div><dt>Epoch</dt><dd id="train-epoch-readout">—</dd></div>
+              <div><dt>Live accuracy</dt><dd id="train-live-acc">—</dd></div>
+              <div><dt>Best accuracy</dt><dd id="train-best-acc">—</dd></div>
+            </dl>
+          </div>
+        </div>
+
+        <p id="train-error-banner" class="notice error" hidden></p>
+      </section>
+
+      <div id="panel-classroom" class="training-audience-panel">
+        <section class="card training-section" aria-label="Watch the AI learn">
+          <div class="section-heading">
+            <h2>Watch the AI learn</h2>
+            <span id="scrubber-epoch-label" class="badge">No epochs yet</span>
+            <div class="heading-right scrubber-controls">
+              <button type="button" id="scrubber-play" class="text-button" disabled>Play</button>
+              <label class="follow-live-label" for="scrubber-follow">
+                <input type="checkbox" id="scrubber-follow" checked>
+                Follow live
+              </label>
+            </div>
+          </div>
+
+          <div class="scrubber-bar well">
+            <label for="epoch-scrubber" class="sr-only">Inspect epoch</label>
+            <input type="range" id="epoch-scrubber" min="1" max="1" value="1" disabled>
+            <span id="scrubber-metrics" class="scrubber-metrics">Start or select a run to scrub through validation drawings across epochs.</span>
+          </div>
+
+          <p id="tracked-empty" class="well empty-state">No tracked validation drawings loaded yet. Start a run to watch how the AI's guesses sharpen epoch by epoch.</p>
+          <div id="tracked-gallery" class="tracked-gallery" hidden></div>
+        </section>
+
+        <div class="classroom-grid-2">
+          <section class="card training-section" aria-label="Accuracy journey">
+            <div class="section-heading">
+              <h2>Accuracy journey</h2>
+              <span id="accuracy-best-callout" class="badge">Best: —</span>
+            </div>
+            <div class="chart-legend" aria-hidden="true">
+              <span class="legend-item"><span class="legend-swatch swatch-warmup"></span>Warm-up</span>
+              <span class="legend-item"><span class="legend-swatch swatch-finetune"></span>Fine-tuning</span>
+              <span class="legend-item"><span class="legend-line line-val"></span>Validation accuracy</span>
+            </div>
+            <div class="canvas-wrap well">
+              <canvas id="classroom-acc-canvas" width="600" height="260" aria-label="Validation accuracy across training epochs"></canvas>
+            </div>
+            <p id="classroom-acc-summary" class="muted small chart-caption">Validation accuracy will appear here after the first epoch completes.</p>
+          </section>
+
+          <section class="card training-section" aria-label="Classroom dataset balance">
+            <div class="section-heading">
+              <h2>Classroom dataset balance</h2>
+              <span id="dataset-balance-badge" class="badge">No dataset</span>
+            </div>
+            <p id="dataset-balance-note" class="muted small balance-note">Connect to inspect how student drawings are split across Train, Validation, and Test sets.</p>
+            <div id="dataset-split-totals" class="split-totals well">
+              <span>Train: —</span>
+              <span>Validation: —</span>
+              <span>Test: —</span>
+            </div>
+            <div class="canvas-wrap well">
+              <canvas id="dataset-balance-canvas" width="560" height="260" aria-label="Per-planet drawing counts across train, validation, and test splits"></canvas>
+            </div>
+            <ul id="dataset-balance-list" class="sr-only"></ul>
+          </section>
+        </div>
+
+        <section class="card training-section" aria-label="How Solaria sees a drawing">
+          <div class="section-heading">
+            <h2>How Solaria sees a drawing</h2>
+          </div>
+          <ol id="preprocessing-strip" class="pipeline-strip">
+            <li class="pipeline-step well"><span class="step-num">1</span><strong class="step-title">Crop to ink</strong><span class="step-desc">Trim blank page margins around the drawing.</span></li>
+            <li class="pipeline-step well"><span class="step-num">2</span><strong class="step-title">Center on square</strong><span class="step-desc">Pad to a clean 1:1 canvas without stretching.</span></li>
+            <li class="pipeline-step well"><span class="step-num">3</span><strong class="step-title">Resize to 224 px</strong><span class="step-desc">Scale uniformly for the neural network input.</span></li>
+            <li class="pipeline-step well"><span class="step-num">4</span><strong class="step-title">Practice copies</strong><span class="step-desc">Rotate and zoom slightly during training only.</span></li>
+            <li class="pipeline-step well"><span class="step-num">5</span><strong class="step-title">Score 10 planets</strong><span class="step-desc">Output confidence percentages across all 10 bodies.</span></li>
+          </ol>
+
+          <h3 class="subsection-heading">Augmentation showcase</h3>
+          <p class="muted small">During training, each student drawing is turned into gentle practice variations so the AI recognizes planets drawn at slightly different angles or sizes.</p>
+          <p id="aug-empty" class="well empty-state">Augmentation previews will load from the classroom dataset once connected.</p>
+          <div id="augmentation-showcase" class="aug-showcase" hidden></div>
+        </section>
+      </div>
+
+      <div id="panel-developer" class="training-audience-panel" hidden>
+        <div class="dev-charts-grid">
+          <section class="card training-section" aria-label="Loss curves">
+            <div class="section-heading">
+              <h2>Loss curves</h2>
+            </div>
+            <div class="chart-legend" aria-hidden="true">
+              <span class="legend-item"><span class="legend-line line-train"></span>Train loss</span>
+              <span class="legend-item"><span class="legend-line line-loss-val"></span>Validation loss</span>
+              <span class="legend-item"><span class="legend-swatch swatch-warmup"></span>Warm-up</span>
+            </div>
+            <div class="canvas-wrap well">
+              <canvas id="dev-loss-canvas" width="580" height="250" aria-label="Training and validation loss over epochs"></canvas>
+            </div>
+            <p id="dev-loss-summary" class="muted small chart-caption">No epoch loss telemetry yet.</p>
+          </section>
+
+          <section class="card training-section" aria-label="Accuracy and F1 curves">
+            <div class="section-heading">
+              <h2>Accuracy &amp; macro F1</h2>
+            </div>
+            <div class="chart-legend" aria-hidden="true">
+              <span class="legend-item"><span class="legend-line line-train"></span>Train acc</span>
+              <span class="legend-item"><span class="legend-line line-val"></span>Val acc</span>
+              <span class="legend-item"><span class="legend-line line-f1"></span>Val macro F1</span>
+            </div>
+            <div class="canvas-wrap well">
+              <canvas id="dev-acc-canvas" width="580" height="250" aria-label="Train accuracy, validation accuracy, and macro F1 over epochs"></canvas>
+            </div>
+            <p id="dev-acc-summary" class="muted small chart-caption">No epoch accuracy telemetry yet.</p>
+          </section>
+        </div>
+
+        <div class="dev-matrix-grid">
+          <section class="card training-section" aria-label="Confusion matrix">
+            <div class="section-heading">
+              <h2>10x10 Confusion matrix</h2>
+            </div>
+            <p id="cm-inspector" class="well cm-inspector" role="status" aria-live="polite">Select or hover a matrix cell to inspect true vs predicted counts.</p>
+            <div class="table-scroll well">
+              <table id="confusion-matrix-table" class="cm-table">
+                <tbody><tr><td class="empty-cell">Confusion matrix appears once validation metrics are available.</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card training-section" aria-label="Coverage versus accuracy">
+            <div class="section-heading">
+              <h2>Coverage vs accuracy</h2>
+            </div>
+            <p class="muted small">Validation accuracy when only accepting predictions above each confidence threshold.</p>
+            <div class="table-scroll well">
+              <table id="coverage-table" class="data-table">
+                <thead>
+                  <tr><th>Threshold</th><th>Accepted</th><th>Accepted accuracy</th></tr>
+                </thead>
+                <tbody id="coverage-tbody">
+                  <tr><td colspan="3" class="empty-cell">No evaluation data yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <section class="card training-section" aria-label="Per-class metrics">
+          <div class="section-heading">
+            <h2>Per-class metrics</h2>
+          </div>
+          <div class="table-scroll well">
+            <table id="per-class-table" class="data-table">
+              <thead>
+                <tr><th>Class</th><th>Support</th><th>Accuracy</th><th>Precision</th><th>Recall</th><th>F1</th></tr>
+              </thead>
+              <tbody id="per-class-tbody">
+                <tr><td colspan="6" class="empty-cell">Per-class metrics appear once validation metrics are available.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card training-section" aria-label="Misclassified validation samples">
+          <div class="section-heading">
+            <h2>Misclassified validation samples</h2>
+            <span id="misclassified-count" class="badge">0 mistakes</span>
+          </div>
+          <p id="misclassified-empty" class="well empty-state">No validation mistakes recorded for this evaluation.</p>
+          <div id="misclassified-grid" class="misclassified-grid" hidden></div>
+        </section>
+
+        <section class="card training-section" aria-label="Run config and environment">
+          <div class="section-heading">
+            <h2>Run config, environment &amp; warnings</h2>
+          </div>
+          <dl id="dev-env-metrics" class="metrics-horizontal well">
+            <div><dt>Device</dt><dd id="dev-env-device">—</dd></div>
+            <div><dt>Backbone</dt><dd id="dev-env-backbone">—</dd></div>
+            <div><dt>Dataset source</dt><dd id="dev-env-source">—</dd></div>
+            <div><dt>Duration</dt><dd id="dev-env-duration">—</dd></div>
+          </dl>
+          <dl id="dev-hyperparams" class="dev-kv-grid well">
+            <div><dt>Epochs</dt><dd id="dev-hp-epochs">—</dd></div>
+            <div><dt>Warm-up</dt><dd id="dev-hp-warmup">—</dd></div>
+            <div><dt>Batch size</dt><dd id="dev-hp-batch">—</dd></div>
+            <div><dt>Learning rate</dt><dd id="dev-hp-lr">—</dd></div>
+            <div><dt>Fine-tune LR</dt><dd id="dev-hp-ftlr">—</dd></div>
+            <div><dt>Seed</dt><dd id="dev-hp-seed">—</dd></div>
+            <div><dt>Image size</dt><dd id="dev-hp-imgsize">—</dd></div>
+            <div><dt>Grayscale</dt><dd id="dev-hp-gray">—</dd></div>
+          </dl>
+          <ul id="dev-warnings-list" class="warnings-list well">
+            <li>No dataset warnings.</li>
+          </ul>
         </section>
       </div>
     </section>

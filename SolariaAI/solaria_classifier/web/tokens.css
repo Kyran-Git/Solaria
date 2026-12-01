@@ -107,4 +107,42 @@
   --solaria-space-md: 16px;
   --solaria-space-lg: 22px;
   --solaria-space-xl: 32px;
+
+  /* Training phase & status badges (WCAG AA >= 4.5:1) */
+  --solaria-phase-active-bg: #BBE6F0;
+  --solaria-phase-active-ink: #0E3A47;
+  --solaria-phase-active-border: #177891;
+  --solaria-demo-bg: #F8E8C4;
+  --solaria-demo-ink: #5A3605;
+  --solaria-demo-border: #B47B1B;
+
+  /* Training charts & dataset split bars (WCAG AA >= 4.5:1 on chart & panel surfaces) */
+  --solaria-chart-bg: #EEF1F8;
+  --solaria-chart-grid: #B7BECE;
+  --solaria-chart-axis: #384056;
+  --solaria-chart-warmup-band: #DCE6F2;
+  --solaria-chart-finetune-band: #DCECE6;
+  --solaria-chart-train: #0F5368;
+  --solaria-chart-val: #0A593B;
+  --solaria-chart-f1: #5B338C;
+  --solaria-chart-loss-val: #8A310F;
+
+  --solaria-split-train: #136B82;
+  --solaria-split-val: #186E4C;
+  --solaria-split-test: #555E74;
+  --solaria-split-ink: #FFFFFF;
+
+  /* Confusion matrix discrete heat scale (cm-0..cm-5, WCAG AA >= 4.5:1) */
+  --solaria-cm-0-bg: #EEF1F8;
+  --solaria-cm-0-ink: #3E465C;
+  --solaria-cm-1-bg: #D3E8F0;
+  --solaria-cm-1-ink: #103542;
+  --solaria-cm-2-bg: #A8D8E6;
+  --solaria-cm-2-ink: #0D313D;
+  --solaria-cm-3-bg: #6EC0D4;
+  --solaria-cm-3-ink: #0B222B;
+  --solaria-cm-4-bg: #146F87;
+  --solaria-cm-4-ink: #FFFFFF;
+  --solaria-cm-5-bg: #0D5266;
+  --solaria-cm-5-ink: #FFFFFF;
 }
