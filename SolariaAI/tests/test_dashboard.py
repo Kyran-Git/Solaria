@@ -140,6 +140,7 @@ def test_dashboard_contains_help_controls_and_local_assets():
             "/assets/tokens.css",
             "/assets/dashboard.css",
             "/assets/training.css",
+            "/assets/training-readability.css",
             "/assets/dashboard.js",
             "/assets/training.js",
         }
@@ -197,6 +198,7 @@ def test_dashboard_assets_are_strictly_offline():
         "dashboard.css",
         "dashboard.js",
         "training.css",
+        "training-readability.css",
         "training.js",
     }
     for filename in sorted(filenames):

@@ -25,6 +25,10 @@
     { title: "Score 10 planets", description: "Output confidence percentages across all 10 bodies." },
   ];
 
+  // Starting validation accuracy threshold for marking a saved checkpoint ready; guess for the team to tune.
+  const READY_ACCURACY_THRESHOLD = 0.5;
+  const CHANCE_TOLERANCE = 0.01;
+
   let bridge = null;
   let connected = false;
   let activeTab = "scans";
@@ -43,6 +47,32 @@
   let playTimer = null;
   let pollTimer = null;
   let startingOrStopping = false;
+  let notImprovingBanner = null;
+
+  function plannedTotalEpochs(run) {
+    return run?.config?.epochs ?? statusInfo?.total_epochs ?? 0;
+  }
+
+  function bestEpochForRun(run) {
+    if (!run?.epochs?.length) return null;
+    return (run.best_epoch != null && run.epochs.find((ep) => ep.epoch === run.best_epoch))
+      || run.epochs.reduce((best, ep) => (ep.val_accuracy >= best.val_accuracy ? ep : best), run.epochs[0]);
+  }
+
+  function isStuckAtChance(run) {
+    const epochs = Array.isArray(run?.epochs) ? run.epochs : [];
+    if (epochs.length < 3) return false;
+    const summary = run?.dataset_summary || datasetInfo?.dataset_summary;
+    const numClasses = (Array.isArray(summary?.classes) && summary.classes.length)
+      || (Array.isArray(summary?.per_class) && summary.per_class.length)
+      || (Array.isArray(run?.latest_evaluation?.classes) && run.latest_evaluation.classes.length)
+      || 0;
+    if (numClasses <= 0) return false;
+    const chance = 1 / numClasses;
+    return epochs.every(
+      (ep) => typeof ep.val_accuracy === "number" && Math.abs(ep.val_accuracy - chance) <= CHANCE_TOLERANCE + 1e-9
+    );
+  }
 
   function planetLabel(raw, summary) {
     if (!raw) return "Unknown";
@@ -127,12 +157,29 @@
         tabText: total > 0 ? `${ep}/${total}` : "Live",
       });
     } else if (st === "completed") {
-      bridge.setTrainingBadge({
-        visible: true,
-        tone: "ok",
-        text: statusInfo.model_ready ? `New AI ready${accText}` : `Run complete${accText}`,
-        tabText: "Ready",
-      });
+      const matchingRun = currentRun && currentRun.run_id === statusInfo.run_id ? currentRun : null;
+      const bestEp = bestEpochForRun(matchingRun);
+      const listItem = runsList.find((r) => r.run_id === statusInfo.run_id);
+      const readyAcc = bestEp
+        ? bestEp.val_accuracy
+        : (typeof listItem?.best_val_accuracy === "number" ? listItem.best_val_accuracy : statusInfo.val_accuracy);
+      const readyAccText = typeof readyAcc === "number" ? ` · ${formatPct(readyAcc, 0)}` : accText;
+      const hasReadyAcc = typeof readyAcc === "number" && readyAcc >= READY_ACCURACY_THRESHOLD;
+      if (statusInfo.model_ready && !hasReadyAcc) {
+        bridge.setTrainingBadge({
+          visible: true,
+          tone: "warn",
+          text: `Not accurate enough yet${readyAccText}`,
+          tabText: "Low acc",
+        });
+      } else {
+        bridge.setTrainingBadge({
+          visible: true,
+          tone: "ok",
+          text: statusInfo.model_ready ? `Checkpoint saved${readyAccText}` : `Run complete${readyAccText}`,
+          tabText: statusInfo.model_ready ? "Saved" : "Done",
+        });
+      }
     } else if (st === "failed") {
       bridge.setTrainingBadge({
         visible: true,
@@ -277,7 +324,7 @@
       });
     }
 
-    const totalEpochs = run?.config?.epochs ?? statusInfo?.total_epochs ?? 0;
+    const totalEpochs = plannedTotalEpochs(run);
     const currentEpoch = run ? (run.epochs?.length || 0) : (statusInfo?.epoch ?? 0);
     let pct = 0;
     if (st === "completed") pct = 100;
@@ -301,10 +348,7 @@
     const latestEp = run?.epochs?.length ? run.epochs[run.epochs.length - 1] : null;
     const liveAcc = latestEp ? latestEp.val_accuracy : statusInfo?.val_accuracy;
     text("train-live-acc", formatPct(liveAcc));
-    const bestEp = run?.epochs?.length
-      ? ((run.best_epoch != null && run.epochs.find((ep) => ep.epoch === run.best_epoch))
-        || run.epochs.reduce((best, ep) => (ep.val_accuracy >= best.val_accuracy ? ep : best), run.epochs[0]))
-      : null;
+    const bestEp = bestEpochForRun(run);
     text("train-best-acc", bestEp ? formatPct(bestEp.val_accuracy) : "—");
 
     const modeBadge = el("training-mode-badge");
@@ -317,8 +361,17 @@
       el("train-demo-banner").hidden = !isDemo;
 
       readyBadge.hidden = false;
-      readyBadge.textContent = run.model_ready ? "Model ready for Minecraft" : "Preview only";
-      readyBadge.className = `badge training-pill${run.model_ready ? " is-ready" : ""}`;
+      const bestAcc = bestEp ? bestEp.val_accuracy : liveAcc;
+      if (!run.model_ready) {
+        readyBadge.textContent = "Preview only";
+        readyBadge.className = "badge training-pill";
+      } else if (typeof bestAcc === "number" && bestAcc >= READY_ACCURACY_THRESHOLD) {
+        readyBadge.textContent = "Checkpoint saved";
+        readyBadge.className = "badge training-pill is-ready";
+      } else {
+        readyBadge.textContent = "Not accurate enough yet";
+        readyBadge.className = "badge training-pill is-demo";
+      }
     } else {
       modeBadge.hidden = true;
       readyBadge.hidden = true;
@@ -326,6 +379,17 @@
     }
 
     const errBanner = el("train-error-banner");
+    if (!notImprovingBanner && errBanner && errBanner.parentNode) {
+      notImprovingBanner = document.createElement("p");
+      notImprovingBanner.className = "notice warning";
+      notImprovingBanner.setAttribute("role", "status");
+      notImprovingBanner.textContent = "The AI is not improving yet. Its guesses are no better than chance. A teacher may need to check the settings.";
+      notImprovingBanner.hidden = true;
+      errBanner.parentNode.insertBefore(notImprovingBanner, errBanner);
+    }
+    if (notImprovingBanner) {
+      notImprovingBanner.hidden = !isStuckAtChance(run);
+    }
     if (run && run.error) {
       errBanner.hidden = false;
       errBanner.textContent = run.error;
@@ -371,7 +435,8 @@
 
     const ep = epochs[scrubEpoch - 1];
     const phaseLabel = ep.phase === "warmup" ? "Warm-up" : "Fine-tuning";
-    text("scrubber-epoch-label", `Epoch ${ep.epoch} of ${epochs.length} · ${phaseLabel}`);
+    const totalEpochs = plannedTotalEpochs(run) || epochs.length;
+    text("scrubber-epoch-label", `Epoch ${ep.epoch} of ${totalEpochs} · ${phaseLabel}`);
     text(
       "scrubber-metrics",
       `Validation accuracy ${formatPct(ep.val_accuracy)} · Train accuracy ${formatPct(ep.train_accuracy)} · Loss ${formatNum(ep.val_loss)}${ep.is_best ? " · Best so far" : ""}`

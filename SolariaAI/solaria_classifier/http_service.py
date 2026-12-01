@@ -31,6 +31,7 @@ WEB_ASSETS = {
     "/assets/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
     "/assets/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/assets/training.css": ("training.css", "text/css; charset=utf-8"),
+    "/assets/training-readability.css": ("training-readability.css", "text/css; charset=utf-8"),
     "/assets/training.js": ("training.js", "text/javascript; charset=utf-8"),
 }
 

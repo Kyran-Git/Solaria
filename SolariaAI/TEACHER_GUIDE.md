@@ -31,6 +31,8 @@ $env:SOLARIA_STARTUP_TOKEN_FILE = "$env:LOCALAPPDATA\Solaria\startup-token.txt"
 .\SolariaAI\.venv\Scripts\solaria-classifier.exe serve --mock --runs-dir .\SolariaAI\runs
 ```
 
+> **This is normal:** The window stops at `SolariaAI MOCK (synthetic) listening on 127.0.0.1:8000` and seems to hang. The service is running and waiting for requests. Leave this window open and do the remaining steps in a **second** PowerShell window. Press **Ctrl+C** here only when you want to stop the service.
+
 ### Option B — Real AI Model Mode
 
 Use this once you have a trained `model.onnx` file (for example in `SolariaAI\runs\classroom\model.onnx`). Paste this into PowerShell from the `Solaria` folder and leave the window open:
@@ -137,6 +139,16 @@ New-Item -ItemType Directory -Force .\SolariaAI\runs\classroom | Out-Null
 
 Then press **Ctrl+C** in the Python window to stop the old service and start **Option B — Real AI Model Mode** above.
 
+**Step by step, from no model to Option B:**
+
+1. Start **Option A** and leave its window open.
+2. Connect to the Teacher Console (see **Open the Teacher Console in Your Browser**).
+3. In **Model Training**, choose **Real PyTorch (trains checkpoint)**, pick the epochs, and click **Start Training**. Wait until the run shows as completed.
+4. In a **second** PowerShell window, run the `export` and `parity` commands above. `export` creates `model.onnx` and also `model.onnx.metadata.json`. Keep both files in the same folder, because the service needs the metadata file.
+5. Press **Ctrl+C** in the Option A window, then start **Option B**. In the Teacher Console, **Mode** should now show `ONNX · inference`.
+
+> **Precautions with the included dataset:** `SolariaAI\TrainingDataset` has only 8 drawings per class. Training splits each class into 5 train, 2 validation and 1 test drawing. That is enough to check that Option B works from start to finish. It is **not** enough for reliable recognition: expect low confidence and many `unknown` results on new student drawings. Fix wrong guesses in **Student Scans**. Add more drawings per class before you rely on the model in a real lesson.
+
 ---
 
 ## [Copy-Paste Minecraft Commands]
@@ -205,6 +217,8 @@ Press **T** in Minecraft, paste any command below, and press **Enter**.
 | `Scan a drawing` locked / `INTRO_REQUIRED` | Paste `/solaria intro unlock @a` in Minecraft chat (or have the student finish Solaria Academy). |
 | `QUALITY_REJECTED` | Ask the student for brighter, even light and a clear centered photo, then scan again. |
 | `REVIEW_CONFLICT` / `NOT_FOUND` | Click **Clear selection** and pick the scan again, or ask the student for a fresh scan. |
+| `solaria-classifier: error: argument command: invalid choice: '...solaria-classifier.exe'` | Run `deactivate` (if a `(.venv)` prompt is shown), then retry. Or replace `.\SolariaAI\.venv\Scripts\solaria-classifier.exe` with `.\SolariaAI\.venv\Scripts\python.exe -m solaria_classifier` in the same command. |
+| Service window stuck on `listening on 127.0.0.1:8000` | Normal — the service is running. Leave it open and use a second PowerShell window. |
 | Screen looks cut off in Minecraft | Open **Options → Video Settings** and lower **GUI Scale** (1–4). |
 
 ### End of Class

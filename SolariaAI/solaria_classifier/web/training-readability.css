@@ -1,0 +1,76 @@
+/* training-readability.css - load AFTER training.css and dashboard.css. Sizes only; no colour changes. */
+
+:root {
+  --fs-caption: 13px;   /* smallest text allowed */
+  --fs-body: 15px;
+  --fs-label: 14px;
+  --fs-stat: 26px;
+  --hit: 40px;          /* minimum control height */
+}
+
+/* Text floor */
+.training-workspace .phase-step            { font-size: var(--fs-label); }
+.training-workspace .phase-step-index      { font-size: var(--fs-caption); width: 24px; height: 24px; }
+.training-workspace .progress-pct          { font-size: var(--fs-body); min-width: 52px; }
+.training-workspace .phase-explanation     { font-size: var(--fs-body); }
+.training-workspace .train-mode-note,
+.training-workspace .empty-state,
+.training-workspace .chart-caption         { font-size: var(--fs-caption); }
+.training-workspace .scrubber-metrics      { font-size: var(--fs-label); }
+.training-workspace .sample-true           { font-size: 16px; }
+.training-workspace .sample-guess          { font-size: var(--fs-label); }
+.training-workspace .conf-row              { font-size: var(--fs-caption); grid-template-columns: minmax(72px, auto) 1fr 48px; }
+.training-workspace .notice                { font-size: var(--fs-label); }
+.training-workspace .badge,
+.training-workspace .status-tag,
+.training-workspace .starter-field label:not(.follow-live-label),
+.training-workspace .advanced-grid label:not(.follow-live-label),
+.training-workspace .training-advanced summary,
+.training-workspace .legend-item,
+.training-workspace .muted.small,
+.training-workspace .split-chip,
+.training-workspace .split-totals,
+.training-workspace .cm-inspector,
+.training-workspace .warnings-list li,
+.training-workspace .step-title,
+.training-workspace .step-desc,
+.training-workspace .aug-row-title,
+.training-workspace .aug-caption,
+.training-workspace .cm-table,
+.training-workspace .data-table,
+.training-workspace .empty-cell,
+.training-workspace .metrics-horizontal dt,
+.training-workspace .metrics-horizontal dd,
+.training-workspace .dev-kv-grid dt,
+.training-workspace .dev-kv-grid dd      { font-size: var(--fs-caption); }
+.training-workspace .step-num              { font-size: var(--fs-caption); width: 24px; height: 24px; }
+
+/* Hierarchy: live/best accuracy become the loudest numbers */
+.training-workspace .progress-readouts     { gap: 24px; }
+.training-workspace .progress-readouts > div {
+  flex-direction: column-reverse;   /* number above label */
+  align-items: flex-start;
+  gap: 2px;
+}
+.training-workspace .progress-readouts dd  { font-size: var(--fs-stat); line-height: 1.1; }
+.training-workspace .progress-readouts dt  { font-size: var(--fs-caption); }
+
+/* Bars */
+.training-workspace progress               { height: 16px; }
+.training-workspace .conf-progress         { height: 10px; }
+
+/* Cards: bigger thumbnails */
+.training-workspace .tracked-gallery       { grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 16px; }
+.training-workspace .sample-card           { padding: 12px; gap: 10px; }
+.training-workspace .sample-thumb-frame    { width: 92px; height: 92px; }
+
+/* Controls */
+.training-workspace button,
+.training-workspace select,
+.training-workspace input:not([type="checkbox"]):not([type="range"]) {
+  min-height: var(--hit);
+  font-size: var(--fs-body);
+}
+.training-workspace .train-run-select      { min-width: min(100%, 380px); }
+.training-workspace .follow-live-label     { font-size: var(--fs-label); }
+.training-workspace .follow-live-label input[type="checkbox"] { width: 20px; height: 20px; }
