@@ -1,198 +1,214 @@
 # Solaria Teacher Guide
 
-Run **SolariaAI** and the **Minecraft host** on the teacher's Windows PC. Keep everything on loopback (`127.0.0.1`)—never share the startup token or port `8000` with students.
+Run **Solaria** on your Windows PC. Students join your Minecraft LAN world—only your computer needs Python, the AI service, and the private startup password.
 
-Share [STUDENT_GUIDE.md](STUDENT_GUIDE.md) with students, not these setup commands.
+Give students [STUDENT_GUIDE.md](STUDENT_GUIDE.md), not this guide.
+
+> **Before you start:** Make sure **Python 3.10+** and **Java 25** are installed on your PC. Open PowerShell inside your main `Solaria` folder (right-click the folder → **Open in Terminal**).
 
 ---
 
 ## [Python Setup]
 
-Use Python `>=3.10` in PowerShell from the repository root (`<repo-root>`).
-
-1. Create a virtual environment and install dependencies:
+Run this once in PowerShell from the `Solaria` folder to install everything needed for scanning, training, and exporting models:
 
 ```powershell
-cd .\SolariaAI
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -e ".[service]"
+python -m venv .\SolariaAI\.venv
+.\SolariaAI\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\SolariaAI\.venv\Scripts\python.exe -m pip install -e ".\SolariaAI[service,export]"
 ```
-
-- `.[service]` includes inference, the Teacher Console, and PyTorch (`Real PyTorch` training).
-- Use `pip install -e ".[service,export]"` if you will export `.pt` checkpoints to `.onnx`.
-- Add `[dev]` (`pip install -e ".[dev,service,export]"`) to run `python -m solaria_classifier.testing`.
-
-2. Save a shared token path so Minecraft and `SolariaAI` pair automatically, then start the service:
-
-```powershell
-$env:SOLARIA_STARTUP_TOKEN_FILE = "$env:LOCALAPPDATA\Solaria\startup-token.txt"
-
-# Mock mode (synthetic results, shows mock warnings everywhere)
-solaria-classifier serve --mock
-
-# OR real ONNX model mode (reads <model>.onnx.metadata.json automatically)
-solaria-classifier serve --model .\runs\lesson\model.onnx
-```
-
-- If `$env:SOLARIA_STARTUP_TOKEN_FILE` does not exist yet, `solaria-classifier serve` creates a random token there automatically. If neither `SOLARIA_STARTUP_TOKEN` nor `SOLARIA_STARTUP_TOKEN_FILE` is set, it prints a one-time token to the terminal.
-- Optional flags: `--port 8000`, `--threshold 0.6`, `--data-dir <path>` (or `SOLARIA_DATA_DIR`, defaults to `SolariaAI/TrainingDataset`), `--runs-dir <path>` (or `SOLARIA_RUNS_DIR`, defaults to `runs/`).
 
 ---
 
 ## [Docker and Teacher Console Setup]
 
-### Docker Status
+### Option A — Practice Mode (No Trained Model Needed)
 
-- **Synthetic test container (included):** Run the offline validation suite in Docker:
+Starts the service with pretend test answers (you will see a `"Synthetic result, not real recognition"` warning). Paste this into PowerShell from the `Solaria` folder and leave the window open:
+
+```powershell
+$env:SOLARIA_STARTUP_TOKEN_FILE = "$env:LOCALAPPDATA\Solaria\startup-token.txt"
+.\SolariaAI\.venv\Scripts\solaria-classifier.exe serve --mock --runs-dir .\SolariaAI\runs
+```
+
+### Option B — Real AI Model Mode
+
+Use this once you have a trained `model.onnx` file (for example in `SolariaAI\runs\classroom\model.onnx`). Paste this into PowerShell from the `Solaria` folder and leave the window open:
+
+```powershell
+$env:SOLARIA_STARTUP_TOKEN_FILE = "$env:LOCALAPPDATA\Solaria\startup-token.txt"
+.\SolariaAI\.venv\Scripts\solaria-classifier.exe serve --model .\SolariaAI\runs\classroom\model.onnx --runs-dir .\SolariaAI\runs
+```
+
+### Open the Teacher Console in Your Browser
+
+1. Open a quick PowerShell window and copy your private startup password to your clipboard:
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\Solaria\startup-token.txt" | Set-Clipboard
+```
+
+2. Open **http://127.0.0.1:8000/** in your web browser.
+3. Click inside **Startup bearer token**, press **Ctrl+V** to paste, and click **Connect**.
+4. Check **Service overview**: **Mode** should show `MOCK · synthetic` (Option A) or `ONNX · inference` (Option B). Never share this password with students.
+
+### Docker (Optional — Automated Checks)
+
+For classroom lessons, use **Option A** or **Option B** above (`compose.yaml` expects a `Dockerfile.service` file that is not included here). If you have Docker Desktop running and want to run the built-in self-tests:
 
 ```powershell
 docker compose -f .\SolariaAI\compose.tests.yaml build
 docker compose -f .\SolariaAI\compose.tests.yaml run --rm ai-tests
 ```
 
-- **Service containers (`compose.yaml` / `compose.model.yaml`):** These target `Dockerfile.service`, which is not included in a clean checkout. Unless you provide your own `Dockerfile.service`, run the service using **[Python Setup]** above.
-
-### Connect the Teacher Console
-
-1. Open **http://127.0.0.1:8000/** in a browser on the teacher's machine.
-2. Paste your token into **Startup bearer token** (without `Bearer`) and click **Connect**.
-   - Read the token from `$env:LOCALAPPDATA\Solaria\startup-token.txt` (or the terminal if none was configured):
-
-```powershell
-Get-Content "$env:LOCALAPPDATA\Solaria\startup-token.txt"
-```
-
-3. Check **Service overview**:
-   - **Mode** shows `MOCK · synthetic` (with a warning banner) or `ONNX · inference`.
-   - **Model**, **Confidence threshold** (`60%` default), **In flight / pending**, and the 10 **Classes** appear.
-4. Keep the token private; refreshing or clicking **Disconnect** clears it from the browser.
-
 ---
 
 ## [Minecraft Setup]
 
-Minecraft `26.1.2` (Fabric) requires **Java 25**. Only the teacher's host computer needs the token and `SolariaAI`; students just join your LAN world.
-
-1. Launch the Minecraft host from PowerShell with `JAVA_HOME` and the same token environment variable:
+Open a **second** PowerShell window inside your `Solaria` folder (leave the first Python window running!) and paste this to start Minecraft:
 
 ```powershell
-$env:JAVA_HOME = '<path-to-java-25-jdk>'
-$env:Path = "$env:JAVA_HOME\bin;$env:Path"
-Remove-Item Env:SOLARIA_STARTUP_TOKEN -ErrorAction SilentlyContinue
 $env:SOLARIA_STARTUP_TOKEN_FILE = "$env:LOCALAPPDATA\Solaria\startup-token.txt"
-
 .\SolariaMC\gradlew.bat -p .\SolariaMC runClient
 ```
 
-2. Open your LAN world and run `/solaria service health` in-game.
-   - Expect `AI service ready` (`Model loaded.` for ONNX, or `MOCK: Synthetic result, not real recognition.` for mock mode).
+*(If Minecraft says Java 25 is missing, run these two lines first with your Java 25 folder, then run the block above:)*
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-25'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+```
+
+### Open Your Classroom LAN World
+
+1. Open or create a Minecraft world.
+2. Press **Esc** → **Open to LAN** → set **Allow Commands: ON** → click **Start LAN World**.
+3. Press **T** to open chat, paste this command, and press **Enter**:
+
+```text
+/solaria service health
+```
+
+You should see `AI service ready` (`Model loaded.` in Real AI mode, or `MOCK: Synthetic result, not real recognition.` in Practice mode).
 
 ---
 
 ## [Running a Lesson & Reviewing Scans]
 
-### Classroom Flow
+### How a Student Scan Works
 
-1. **Optional onboarding:** If you enable **Solaria Academy** (`/solaria intro enable` or `/solaria intro enroll <players>`), **Scan a drawing** stays locked until the student finishes the 3-room Orbit Builder mission—or until you run `/solaria intro unlock <players>`.
-2. **Student scans:** Student opens the **Scanner Menu** (`Solaria Scanner` item or `/solariascan`) → **Scan a drawing** → **Open camera** → **Capture** → **Submit drawing**.
-3. **Dual confirmation:** Student clicks **Yes, this is correct** in-game while you review in the Teacher Console (**Student Scans** tab).
-4. **Travel & return:** Once both approvals are recorded (`ready`), the student clicks **Build** to teleport to `solariamod:<class>` in Creative flight. They explore the voxel sphere (plus rings on Saturn, Uranus, and Neptune), fly east (`+X`) for the labeled **Internal Structure** column (and west `-X` inside `solariamod:moon` for the **Moon Phases** gallery), and return with `/solaria return`.
+1. **Optional warm-up (Solaria Academy):** If you turn on the Academy (`/solaria intro enable`), students complete a 3-room Orbit Builder puzzle before **Scan a drawing** unlocks (or you can unlock everyone with `/solaria intro unlock @a`).
+2. **Student scans:** Student right-clicks their **Solaria Scanner** (or runs `/solariascan`) → **Scan a drawing** → **Open camera** → **Capture** → **Submit drawing**.
+3. **Both agree:** Student clicks **Yes, this is correct** in Minecraft while you approve or fix the label in the Teacher Console (**Student Scans** tab).
+4. **Visit & return:** Once both say yes (`ready`), the **Build** button lights up in Minecraft. The student clicks **Build** to fly around the planet (`solariamod:<class>`), inspect its **Internal Structure** column to the east (`+X`) and **Moon Phases** gallery to the west (`-X`) on the Moon, take quizzes, and run `/solaria return` to go back to class.
 
 ### Reviewing in the `Student Scans` Tab
 
-- **Player accordions:** Scans are grouped by pseudonymous player (`Player 1`, etc.) with **Expand all** / **Collapse all** buttons. Select a scan to open the sticky **Review classification** pane (**Clear selection** deselects it).
-- **Approve or correct:** Pick **Correct classification**, set **Teacher decision** to **Approve / correct**, add an optional note (up to 500 characters, no personal info), and click **Save teacher decision**. Works even for `unknown` low-confidence scans if quality passed.
-- **Reject:** For unsuitable quality-passing drawings, choose **Reject — request rescan**, add a short note, and save.
-- **Quality failed:** Overrides are blocked when image quality fails (`too_dark`, `too_bright`, `no_drawing_found`, `low_contrast`, `drawing_too_small`, `drawing_off_centre`, `too_blurry`). Ask the student to fix lighting/framing and rescan.
-- **Acknowledgements:** `waiting_student` (needs student confirmation), `ready` (both approved; student can click **Build**), `rejected` (student sees rescan notice). Max 20 overrides per scan; `REVIEW_CONFLICT` means reselect the row first.
-- **Memory only:** Keeps the newest **200 scans** for **2 hours**; stopping `SolariaAI` clears everything.
+- Scans are grouped by player (`Player 1`, etc.) on the left. Use **Expand all** / **Collapse all** to open or close groups, or **Clear selection** on the right.
+- Click a scan to see the drawing, AI guess, quality check, and top-3 predictions:
+  - **To approve or fix:** Pick the right planet under **Correct classification**, choose **Approve / correct**, add an optional note (no student names), and click **Save teacher decision**.
+  - **To ask for a new drawing:** Choose **Reject — request rescan**, type a short reason, and click **Save teacher decision**.
+  - **If image quality failed:** Buttons are locked—tell the student to fix lighting or framing and scan again.
+- **Status labels:** `waiting_student` (waiting for the student to confirm), `ready` (both agreed—student can click **Build**), `rejected` (rescan requested).
+- **Memory limit:** Keeps the newest **200 scans** for **2 hours**; closing `SolariaAI` clears them.
 
 ---
 
 ## [Model Training & In-Game HUD]
 
-Open the **Model Training** tab in the Teacher Console to demonstrate training live to the class or train a new checkpoint.
+Click the **Model Training** tab in the Teacher Console to show students how the AI learns or train a real model on `SolariaAI\TrainingDataset` (80 sample drawings across 10 classes).
 
-1. Pick a **Training mode**:
-   - **Classroom Demo (fast preview):** Runs without PyTorch using simulated curves and real dataset thumbnails (or synthetic sketches). Does not change the live scanning model.
-   - **Real PyTorch (trains checkpoint):** Trains a real classifier (`mobilenet_v3_small` default) in the background using `--data-dir` / `SOLARIA_DATA_DIR` (defaults to `SolariaAI/TrainingDataset/`, 80 drawings across 10 classes).
-2. Set **Epochs** (`1`–`30`), optional **Advanced settings** (backbone, warm-up epochs, batch size, seed), and click **Start Training**.
-3. Switch views in the top-right toggle:
-   - **Classroom View:** Phase stepper (`Preparing` → `Warm-up` → `Fine-tuning` → `Ready`), **Watch the AI learn** epoch scrubber (`Play` / `Follow live`), **Accuracy journey**, **Classroom dataset balance**, and the 5-step preprocessing + augmentation showcase.
-   - **Developer Diagnostics:** Loss curves, accuracy & macro F1, interactive 10x10 confusion matrix, coverage vs. accuracy, per-class metrics, misclassified samples, and run config/warnings.
-4. **In-game Training HUD:** Students automatically see a compact top-right status pill while training runs (toggleable via `/solariatraining hide|show` or the Scanner Menu).
+1. Choose **Training mode**:
+   - **Classroom Demo (fast preview):** Safe, fast demo for the projector. Does not change the live scanner.
+   - **Real PyTorch (trains checkpoint):** Trains a real AI model (`mobilenet_v3_small` by default) and saves `best.pt`.
+2. Pick **Epochs** (`1`–`30`) and click **Start Training** (click **Stop Training** anytime to cancel).
+3. Switch between **Classroom View** (phase bar, **Watch the AI learn** slider + **Play** / **Follow live**, **Accuracy journey**, **Classroom dataset balance**, and 5-step drawing preview) and **Developer Diagnostics** (loss/accuracy charts, 10x10 confusion matrix, per-class scores, and mistakes).
+4. **In-game Training HUD:** While training runs, students see a live status pill in the top-right corner of Minecraft (hide/show anytime with `/solariatraining hide` or `/solariatraining show`).
 
-### Deploying a Trained Model for Live Scanning
+### Use Your Newly Trained Model in Class
 
-`Real PyTorch` runs save `best.pt` under `runs/<run-id>/` (they do not auto-export to ONNX). To scan with your new model:
+After a **Real PyTorch** run finishes, look in `SolariaAI\runs\` for your new `<run-folder>` name, then paste this into PowerShell from the `Solaria` folder to convert and test it:
 
 ```powershell
-solaria-classifier export .\runs\<run-id>\best.pt .\runs\<run-id>\model.onnx
-solaria-classifier parity .\runs\<run-id>\best.pt .\runs\<run-id>\model.onnx
-solaria-classifier serve --model .\runs\<run-id>\model.onnx
+New-Item -ItemType Directory -Force .\SolariaAI\runs\classroom | Out-Null
+.\SolariaAI\.venv\Scripts\solaria-classifier.exe export .\SolariaAI\runs\<run-folder>\best.pt .\SolariaAI\runs\classroom\model.onnx
+.\SolariaAI\.venv\Scripts\solaria-classifier.exe parity .\SolariaAI\runs\<run-folder>\best.pt .\SolariaAI\runs\classroom\model.onnx
 ```
 
-*(Note: `SolariaAI/TrainingDataset/` uses `the_sun/` which the Teacher Console aliases automatically. If you run the offline CLI `solaria-classifier train <data_dir>` directly, supply pre-split `train/`, `val/`, and `test/` folders using `sun` instead of `the_sun`.)*
+Then press **Ctrl+C** in the Python window to stop the old service and start **Option B — Real AI Model Mode** above.
 
 ---
 
-## [Commands, Quizzes & Config]
+## [Copy-Paste Minecraft Commands]
 
-### Commands
+Press **T** in Minecraft, paste any command below, and press **Enter**.
 
-| Command | Who | What it does |
-| --- | --- | --- |
-| `/solaria` or `/solaria status` | Teacher (`level >= 2`) | Mod status, config check, and dimension IDs. |
-| `/solaria service health` | Teacher (`level >= 2`) | Tests connection, auth token, threshold, and mock/real mode. |
-| `/solaria config reload` | Teacher (`level >= 2`) | Reloads `config/solariamod.json` and custom quiz files. |
-| `/solaria visit <planet>` | Teacher (`level >= 2`) | Teleports directly to `solariamod:<planet>` in Creative flight. |
-| `/solaria intro enable \| disable` | Teacher (`level >= 2`) | Turns automatic Solaria Academy enrollment on/off for new players (`false` by default). |
-| `/solaria intro rebuild` | Teacher (`level >= 2`) | Repairs the `solariamod:intro_hub` structure. |
-| `/solaria intro enroll <players>` | Teacher (`level >= 2`) | Sends specific students into Solaria Academy. |
-| `/solaria intro unlock [players]` | Teacher (`level >= 2`) | Unlocks scanning without finishing Academy. |
-| `/solaria return` | Any player | Returns to the saved lesson location and game mode. |
-| `/solaria quiz <body>` | Any player | Starts an 8-question quiz (12 built-in questions per body, English + Malay `ms`). |
-| `/solaria intro [status \| join \| leave \| scanner \| chart]` | Any player | Academy status, enter/leave hub, get scanner, or view Star Chart (out of 10 bodies). |
-| `/solariascan` | Any client | Opens the Scanner Menu (`Scan a drawing`, `Take a quiz`, Training HUD toggle). |
-| `/solariatraining hide \| show` | Any client | Hides or shows the top-right Training HUD pill. |
+**Service & status:**
+```text
+/solaria service health
+```
+```text
+/solaria status
+```
+```text
+/solaria config reload
+```
 
-### Teacher Quiz Overrides
+**Visit any planet (`sun`, `mercury`, `venus`, `earth`, `moon`, `mars`, `jupiter`, `saturn`, `uranus`, `neptune`) & return:**
+```text
+/solaria visit earth
+```
+```text
+/solaria return
+```
 
-Drop custom JSON files into `<minecraft-dir>/config/solariamod/quiz/<body>.json` (e.g. `mars.json`) and run `/solaria config reload`. Invalid files fall back to built-in questions with a warning in the server log.
+**Solaria Academy (off by default):**
+```text
+/solaria intro enable
+```
+```text
+/solaria intro disable
+```
+```text
+/solaria intro enroll @a
+```
+```text
+/solaria intro unlock @a
+```
+```text
+/solaria intro rebuild
+```
 
-### Key `config/solariamod.json` Settings
+**Training bar & quizzes:**
+```text
+/solariatraining hide
+```
+```text
+/solariatraining show
+```
+```text
+/solaria quiz earth
+```
 
-Strict JSON only (no comments, trailing commas, or unknown keys; max 64 KiB). Edit and run `/solaria config reload`:
-
-- `service_url`: `"http://127.0.0.1:8000"` (loopback `127.0.0.1` or `[::1]` only)
-- `teacher_permission_level`: `2` (`0`–`4`)
-- `allow_manual_label_on_low_confidence`: `true`
-- `low_effects`: `false` (set `true` to reduce arrival particles)
-- `connect_timeout_ms` (`3000`), `request_timeout_ms` (`30000`)
-- `max_scan_bytes` (`2097152`), `max_scan_chunks` (`256`), `scan_chunk_timeout_ms` (`15000`), `scan_from_file_enabled` (`false`)
+- **Custom quizzes:** Put your own JSON file in `<minecraft-folder>\config\solariamod\quiz\<body>.json` (for example `mars.json`) and run `/solaria config reload`.
+- **Mod settings:** Edit `<minecraft-folder>\config\solariamod.json` (for example set `"low_effects": true` for slower PCs or change `"teacher_permission_level": 2`) and run `/solaria config reload`.
 
 ---
 
-## [Troubleshooting]
+## [Quick Fixes]
 
-| Problem | Fix |
+| Problem | What to do |
 | --- | --- |
-| `compose.yaml` fails looking for `Dockerfile.service` | Use **[Python Setup]** (`solaria-classifier serve`) on a clean checkout. |
-| `SERVICE_TOKEN_MISSING` | Launch Minecraft from a PowerShell session with `SOLARIA_STARTUP_TOKEN_FILE` (or `SOLARIA_STARTUP_TOKEN`) set. |
-| `UNAUTHORIZED` | Token mismatch. Clear any stale `$env:SOLARIA_STARTUP_TOKEN`, check `$env:LOCALAPPDATA\Solaria\startup-token.txt`, relaunch Minecraft, and reconnect the console. |
-| Java / Gradle launch fails | Verify `JAVA_HOME` points to a **Java 25** JDK (`.\SolariaMC\gradlew.bat -p .\SolariaMC --version`). |
-| `Scan a drawing` locked / `INTRO_REQUIRED` | Student hasn't finished **Solaria Academy**. Have them complete it or run `/solaria intro unlock <player>`. |
-| `TRAINING_UNAVAILABLE` in `Real PyTorch` mode | Ensure `pip install -e ".[service]"` is installed in the active venv and `--data-dir` (or `SolariaAI/TrainingDataset/`) exists. |
-| `QUALITY_REJECTED` | Improve paper lighting, contrast, focus, or framing per the hint and rescan. |
-| `REVIEW_CONFLICT` / `NOT_FOUND` | Reselect the row (updated elsewhere) or ask for a new scan (200-scan / 2-hour memory limit or service restarted). |
-| Screen clipped in Minecraft | Adjust **GUI Scale** (1–4) or resize the window and reopen the scanner. |
+| `SERVICE_TOKEN_MISSING` | Close Minecraft and start it using the copy-paste block in **[Minecraft Setup]**. |
+| `UNAUTHORIZED` | Copy your password again (`Get-Content "$env:LOCALAPPDATA\Solaria\startup-token.txt" \| Set-Clipboard`), paste it into **Startup bearer token**, and restart Minecraft from **[Minecraft Setup]**. |
+| Java / Gradle error | Check that **Java 25** is installed and set `$env:JAVA_HOME` before running `gradlew.bat`. |
+| `Scan a drawing` locked / `INTRO_REQUIRED` | Paste `/solaria intro unlock @a` in Minecraft chat (or have the student finish Solaria Academy). |
+| `QUALITY_REJECTED` | Ask the student for brighter, even light and a clear centered photo, then scan again. |
+| `REVIEW_CONFLICT` / `NOT_FOUND` | Click **Clear selection** and pick the scan again, or ask the student for a fresh scan. |
+| Screen looks cut off in Minecraft | Open **Options → Video Settings** and lower **GUI Scale** (1–4). |
 
----
+### End of Class
 
-### End-of-Lesson Checklist
-
-1. Finish pending reviews in **Student Scans**.
-2. Click **Disconnect** in the Teacher Console and close the tab.
-3. Stop `SolariaAI` with `Ctrl+C` in PowerShell (clears in-memory scans; your token file stays saved for next time).
+1. Finish any waiting scans in **Student Scans**.
+2. Click **Disconnect** in the Teacher Console and close the browser tab.
+3. Click the Python PowerShell window and press **Ctrl+C** to stop `SolariaAI`.
