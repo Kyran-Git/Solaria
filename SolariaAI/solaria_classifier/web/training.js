@@ -1,7 +1,10 @@
 "use strict";
 (() => {
   const el = (id) => document.getElementById(id);
-  const text = (id, value) => { el(id).textContent = value; };
+  const text = (id, value) => {
+    const node = el(id);
+    if (node) node.textContent = value;
+  };
 
   const DISPLAY_NAMES = {
     earth: "Earth",
@@ -17,17 +20,10 @@
     the_sun: "The Sun",
   };
 
-  const DEFAULT_STEPS = [
-    { title: "Crop to ink", description: "Trim blank page margins around the drawing." },
-    { title: "Center on square", description: "Pad to a clean 1:1 canvas without stretching." },
-    { title: "Resize to 224 px", description: "Scale uniformly for the neural network input." },
-    { title: "Practice copies", description: "Rotate and zoom slightly during training only." },
-    { title: "Score 10 planets", description: "Output confidence percentages across all 10 bodies." },
-  ];
-
-  // Starting validation accuracy threshold for marking a saved checkpoint ready; guess for the team to tune.
+  // Starting validation accuracy threshold for marking a model ready for Minecraft.
   const READY_ACCURACY_THRESHOLD = 0.5;
   const CHANCE_TOLERANCE = 0.01;
+  const SMALL_VAL_SET_THRESHOLD = 50;
 
   let bridge = null;
   let connected = false;
@@ -41,13 +37,71 @@
   let statusInfo = null;
   let selectedRunId = "";
   let currentRun = null;
+  let lastApiError = "";
 
+  let settingsOpen = false;
+  let selectedSampleId = "";
   let scrubEpoch = 1;
   let followLive = true;
   let playTimer = null;
   let pollTimer = null;
   let startingOrStopping = false;
-  let notImprovingBanner = null;
+
+  function prefersReducedMotion() {
+    return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function createSvgElement(svgRoot, tag, attrs) {
+    const node = document.createElementNS(svgRoot.namespaceURI, tag);
+    if (attrs) {
+      for (const [key, val] of Object.entries(attrs)) {
+        node.setAttribute(key, String(val));
+      }
+    }
+    return node;
+  }
+
+  function getSummary(run) {
+    return run?.dataset_summary || datasetInfo?.dataset_summary || null;
+  }
+
+  function getNumClasses(run) {
+    const summary = getSummary(run);
+    if (Array.isArray(summary?.per_class) && summary.per_class.length > 0) {
+      return summary.per_class.length;
+    }
+    if (Array.isArray(summary?.classes) && summary.classes.length > 0) {
+      return summary.classes.length;
+    }
+    if (Array.isArray(run?.tracked_samples) && run.tracked_samples.length > 0) {
+      return run.tracked_samples.length;
+    }
+    if (Array.isArray(run?.latest_evaluation?.per_class) && run.latest_evaluation.per_class.length > 0) {
+      return run.latest_evaluation.per_class.length;
+    }
+    if (Array.isArray(run?.latest_evaluation?.classes) && run.latest_evaluation.classes.length > 0) {
+      return run.latest_evaluation.classes.length;
+    }
+    return 10;
+  }
+
+  function getValCount(run) {
+    const summary = getSummary(run);
+    if (typeof summary?.splits?.val === "number" && summary.splits.val > 0) {
+      return summary.splits.val;
+    }
+    if (Array.isArray(run?.latest_evaluation?.per_class) && run.latest_evaluation.per_class.length > 0) {
+      const supportSum = run.latest_evaluation.per_class.reduce(
+        (acc, item) => acc + Number(item.support || 0),
+        0
+      );
+      if (supportSum > 0) return supportSum;
+    }
+    if (Array.isArray(run?.tracked_samples) && run.tracked_samples.length > 0) {
+      return run.tracked_samples.length;
+    }
+    return 0;
+  }
 
   function plannedTotalEpochs(run) {
     return run?.config?.epochs ?? statusInfo?.total_epochs ?? 0;
@@ -59,12 +113,19 @@
       || run.epochs.reduce((best, ep) => (ep.val_accuracy >= best.val_accuracy ? ep : best), run.epochs[0]);
   }
 
+  function latestEpochForRun(run) {
+    if (!run?.epochs?.length) return null;
+    return run.epochs[run.epochs.length - 1];
+  }
+
   function isStuckAtChance(run) {
     const epochs = Array.isArray(run?.epochs) ? run.epochs : [];
     if (epochs.length < 3) return false;
-    const summary = run?.dataset_summary || datasetInfo?.dataset_summary;
-    const numClasses = (Array.isArray(summary?.classes) && summary.classes.length)
-      || (Array.isArray(summary?.per_class) && summary.per_class.length)
+    const summary = getSummary(run);
+    const numClasses = (Array.isArray(summary?.per_class) && summary.per_class.length)
+      || (Array.isArray(summary?.classes) && summary.classes.length)
+      || (Array.isArray(run?.tracked_samples) && run.tracked_samples.length)
+      || (Array.isArray(run?.latest_evaluation?.per_class) && run.latest_evaluation.per_class.length)
       || (Array.isArray(run?.latest_evaluation?.classes) && run.latest_evaluation.classes.length)
       || 0;
     if (numClasses <= 0) return false;
@@ -88,6 +149,16 @@
     return `${(value * 100).toFixed(digits)}%`;
   }
 
+  function formatCleanPct(value) {
+    if (typeof value !== "number" || Number.isNaN(value)) return "—";
+    const pct = value * 100;
+    const rounded1 = Math.round(pct * 10) / 10;
+    if (Math.abs(rounded1 - Math.round(rounded1)) < 1e-9) {
+      return `${Math.round(rounded1)}%`;
+    }
+    return `${rounded1.toFixed(1)}%`;
+  }
+
   function formatNum(value, digits = 3) {
     if (typeof value !== "number" || Number.isNaN(value)) return "—";
     return value.toFixed(digits);
@@ -101,6 +172,19 @@
     return `${mins}m ${rem}s`;
   }
 
+  function formatStatusWord(state) {
+    if (state === "completed") return "finished";
+    if (state === "running") return "running";
+    if (state === "cancelled") return "stopped";
+    if (state === "failed") return "failed";
+    return state || "idle";
+  }
+
+  function formatShortRunId(runId) {
+    if (!runId) return "";
+    return String(runId).replace(/^(\d{8})T.*$/, "$1");
+  }
+
   function tokenColor(name, fallback) {
     const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     return val || fallback;
@@ -112,12 +196,45 @@
     return `data:${mime};base64,${thumb.base64}`;
   }
 
+  function syncTabBadge(badgeState) {
+    if (window.SolariaDashboard && typeof window.SolariaDashboard.setTrainingBadge === "function") {
+      window.SolariaDashboard.setTrainingBadge(badgeState);
+      return;
+    }
+    if (bridge && typeof bridge.setTrainingBadge === "function") {
+      bridge.setTrainingBadge(badgeState);
+    }
+  }
+
+  function setSettingsOpen(open) {
+    settingsOpen = Boolean(open);
+    const panel = el("train-settings-panel");
+    const toggleBtn = el("btn-toggle-settings");
+    if (panel) panel.hidden = !settingsOpen;
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(settingsOpen));
+  }
+
+  function updatePlayButtonLabel() {
+    const playBtn = el("scrubber-play");
+    if (!playBtn) return;
+    if (playTimer) {
+      playBtn.textContent = "Pause";
+      playBtn.setAttribute("aria-label", "Pause epoch playback");
+    } else if (prefersReducedMotion()) {
+      playBtn.textContent = "Next epoch";
+      playBtn.setAttribute("aria-label", "Step to next epoch (automatic playback disabled for reduced motion)");
+    } else {
+      playBtn.textContent = "Play";
+      playBtn.setAttribute("aria-label", "Play through epochs");
+    }
+  }
+
   function stopPlayback() {
     if (playTimer) {
       clearInterval(playTimer);
       playTimer = null;
     }
-    text("scrubber-play", "Play");
+    updatePlayButtonLabel();
   }
 
   function stopPolling() {
@@ -139,87 +256,40 @@
     }, intervalMs);
   }
 
-  function updateHeaderBadges() {
-    if (!bridge || typeof bridge.setTrainingBadge !== "function") return;
-    if (!connected || !statusInfo || !statusInfo.state || statusInfo.state === "idle") {
-      bridge.setTrainingBadge(null);
-      return;
-    }
-    const st = statusInfo.state;
-    const ep = Number(statusInfo.epoch || 0);
-    const total = Number(statusInfo.total_epochs || 0);
-    const accText = typeof statusInfo.val_accuracy === "number" ? ` · ${formatPct(statusInfo.val_accuracy, 0)}` : "";
-    if (st === "running") {
-      bridge.setTrainingBadge({
-        visible: true,
-        tone: "running",
-        text: total > 0 ? `Training ${ep}/${total}${accText}` : "Training AI",
-        tabText: total > 0 ? `${ep}/${total}` : "Live",
-      });
-    } else if (st === "completed") {
-      const matchingRun = currentRun && currentRun.run_id === statusInfo.run_id ? currentRun : null;
-      const bestEp = bestEpochForRun(matchingRun);
-      const listItem = runsList.find((r) => r.run_id === statusInfo.run_id);
-      const readyAcc = bestEp
-        ? bestEp.val_accuracy
-        : (typeof listItem?.best_val_accuracy === "number" ? listItem.best_val_accuracy : statusInfo.val_accuracy);
-      const readyAccText = typeof readyAcc === "number" ? ` · ${formatPct(readyAcc, 0)}` : accText;
-      const hasReadyAcc = typeof readyAcc === "number" && readyAcc >= READY_ACCURACY_THRESHOLD;
-      if (statusInfo.model_ready && !hasReadyAcc) {
-        bridge.setTrainingBadge({
-          visible: true,
-          tone: "warn",
-          text: `Not accurate enough yet${readyAccText}`,
-          tabText: "Low acc",
-        });
-      } else {
-        bridge.setTrainingBadge({
-          visible: true,
-          tone: "ok",
-          text: statusInfo.model_ready ? `Checkpoint saved${readyAccText}` : `Run complete${readyAccText}`,
-          tabText: statusInfo.model_ready ? "Saved" : "Done",
-        });
-      }
-    } else if (st === "failed") {
-      bridge.setTrainingBadge({
-        visible: true,
-        tone: "err",
-        text: "Training failed",
-        tabText: "Failed",
-      });
-    } else if (st === "cancelled") {
-      bridge.setTrainingBadge({
-        visible: true,
-        tone: "warn",
-        text: "Training stopped",
-        tabText: "Stopped",
-      });
-    } else {
-      bridge.setTrainingBadge(null);
-    }
-  }
-
   function updateControls() {
     const isRunning = Boolean(statusInfo && statusInfo.state === "running");
     const hasRuns = runsList.length > 0;
     const torchOk = Boolean(datasetInfo && datasetInfo.torch_available);
 
-    el("train-run-select").disabled = !connected || !hasRuns;
-    el("train-refresh").disabled = !connected;
-    el("train-mode").disabled = !connected || isRunning || startingOrStopping;
-    el("train-epochs").disabled = !connected || isRunning || startingOrStopping;
-    el("train-backbone").disabled = !connected || isRunning || startingOrStopping;
-    el("train-warmup").disabled = !connected || isRunning || startingOrStopping;
-    el("train-batch-size").disabled = !connected || isRunning || startingOrStopping;
-    el("train-seed").disabled = !connected || isRunning || startingOrStopping;
-    el("train-start-btn").disabled = !connected || isRunning || startingOrStopping;
-    el("train-stop-btn").disabled = !connected || !isRunning || startingOrStopping;
+    const runSelect = el("train-run-select");
+    if (runSelect) runSelect.disabled = !connected || !hasRuns;
+    const refreshBtn = el("train-refresh");
+    if (refreshBtn) refreshBtn.disabled = !connected;
 
-    const realOption = Array.from(el("train-mode").options).find((opt) => opt.value === "real");
-    if (realOption) {
-      realOption.disabled = connected && datasetInfo ? !(torchOk && datasetInfo.available) : false;
-      if (realOption.disabled && el("train-mode").value === "real") {
-        el("train-mode").value = "demo";
+    const disableForm = !connected || isRunning || startingOrStopping;
+    for (const id of [
+      "train-mode",
+      "train-epochs",
+      "train-backbone",
+      "train-warmup",
+      "train-batch-size",
+      "train-seed",
+      "train-start-btn",
+    ]) {
+      const node = el(id);
+      if (node) node.disabled = disableForm;
+    }
+    const stopBtn = el("train-stop-btn");
+    if (stopBtn) stopBtn.disabled = !connected || !isRunning || startingOrStopping;
+
+    const modeSelect = el("train-mode");
+    if (modeSelect) {
+      const realOption = Array.from(modeSelect.options).find((opt) => opt.value === "real");
+      if (realOption) {
+        realOption.disabled = connected && datasetInfo ? !(torchOk && datasetInfo.available) : false;
+        if (realOption.disabled && modeSelect.value === "real") {
+          modeSelect.value = "demo";
+        }
       }
     }
 
@@ -251,23 +321,38 @@
       ? datasetInfo.supported_backbones
       : ["mobilenet_v3_small", "mobilenet_v3_large", "resnet18", "efficientnet_b0"];
     const bbSelect = el("train-backbone");
-    bbSelect.replaceChildren(...backbones.map((name) => {
-      const opt = document.createElement("option");
-      opt.value = name;
-      opt.textContent = name;
-      return opt;
-    }));
+    if (bbSelect) {
+      bbSelect.replaceChildren(...backbones.map((name) => {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        return opt;
+      }));
+    }
     const defs = datasetInfo.defaults || {};
-    if (defs.backbone && backbones.includes(defs.backbone)) bbSelect.value = defs.backbone;
-    if (typeof defs.epochs === "number") el("train-epochs").value = String(defs.epochs);
-    if (typeof defs.warmup_epochs === "number") el("train-warmup").value = String(defs.warmup_epochs);
-    if (typeof defs.batch_size === "number") el("train-batch-size").value = String(defs.batch_size);
-    if (typeof defs.seed === "number") el("train-seed").value = String(defs.seed);
+    if (bbSelect && defs.backbone && backbones.includes(defs.backbone)) bbSelect.value = defs.backbone;
+    if (typeof defs.epochs === "number") {
+      const node = el("train-epochs");
+      if (node) node.value = String(defs.epochs);
+    }
+    if (typeof defs.warmup_epochs === "number") {
+      const node = el("train-warmup");
+      if (node) node.value = String(defs.warmup_epochs);
+    }
+    if (typeof defs.batch_size === "number") {
+      const node = el("train-batch-size");
+      if (node) node.value = String(defs.batch_size);
+    }
+    if (typeof defs.seed === "number") {
+      const node = el("train-seed");
+      if (node) node.value = String(defs.seed);
+    }
     defaultsApplied = true;
   }
 
   function renderRunSelector() {
     const select = el("train-run-select");
+    if (!select) return;
     if (!runsList.length) {
       const opt = document.createElement("option");
       opt.value = "";
@@ -279,10 +364,13 @@
     select.replaceChildren(...runsList.map((item) => {
       const opt = document.createElement("option");
       opt.value = item.run_id;
-      const modeLabel = item.mode === "real" ? "PyTorch" : "Demo";
-      const acc = typeof item.best_val_accuracy === "number" ? ` · ${formatPct(item.best_val_accuracy, 0)}` : "";
+      const modeLabel = item.mode === "real" ? "Real PyTorch" : "Classroom Demo";
+      const statusWord = formatStatusWord(item.state);
+      const totalEp = Number(item.total_epochs || 0);
+      const epPart = totalEp > 0 ? ` · ${totalEp} ${totalEp === 1 ? "epoch" : "epochs"}` : "";
+      const accPart = typeof item.best_val_accuracy === "number" ? ` · ${formatCleanPct(item.best_val_accuracy)}` : "";
       const livePrefix = statusInfo && statusInfo.run_id === item.run_id && statusInfo.state === "running" ? "[LIVE] " : "";
-      opt.textContent = `${livePrefix}${item.run_id} (${modeLabel} · ${item.state}${acc})`;
+      opt.textContent = `${livePrefix}${item.run_id} · ${modeLabel} · ${statusWord}${epPart}${accPart}`;
       return opt;
     }));
     if (selectedRunId && runsList.some((r) => r.run_id === selectedRunId)) {
@@ -290,32 +378,38 @@
     }
   }
 
-  function renderPhaseStepper() {
-    const run = currentRun;
-    const st = run ? run.state : (statusInfo ? statusInfo.state : "idle");
-    const phase = run ? run.phase : (statusInfo ? statusInfo.phase : null);
+  function renderProgressStrip(run, activeState, isReady) {
+    const strip = el("verdict-progress-strip");
+    const isRunning = activeState === "running";
+    if (strip) strip.hidden = !isRunning;
 
+    const phase = run ? run.phase : (statusInfo ? statusInfo.phase : null);
     const steps = [
       el("phase-step-preparing"),
       el("phase-step-warmup"),
       el("phase-step-fine-tuning"),
       el("phase-step-ready"),
-    ];
+    ].filter(Boolean);
     for (const node of steps) node.className = "phase-step";
 
-    let activeIdx = -1;
-    if (st === "running") {
+    if (isRunning) {
+      let activeIdx = 0;
       if (phase === "preparing") activeIdx = 0;
       else if (phase === "warmup") activeIdx = 1;
       else if (phase === "fine_tuning" || phase === "evaluating") activeIdx = 2;
-      else activeIdx = 0;
       steps.forEach((node, idx) => {
         if (idx < activeIdx) node.classList.add("is-done");
         else if (idx === activeIdx) node.classList.add("is-active");
       });
-    } else if (st === "completed") {
-      steps.forEach((node) => node.classList.add("is-done"));
-    } else if (st === "cancelled" || st === "failed") {
+    } else if (activeState === "completed") {
+      steps.forEach((node, idx) => {
+        if (idx < 3) {
+          node.classList.add("is-done");
+        } else if (isReady) {
+          node.classList.add("is-ready-ok");
+        }
+      });
+    } else if (activeState === "cancelled" || activeState === "failed") {
       const lastPhase = run?.epochs?.length ? run.epochs[run.epochs.length - 1].phase : phase;
       const stoppedIdx = lastPhase === "warmup" ? 1 : (lastPhase === "fine_tuning" || lastPhase === "evaluating" ? 2 : 0);
       steps.forEach((node, idx) => {
@@ -327,169 +421,411 @@
     const totalEpochs = plannedTotalEpochs(run);
     const currentEpoch = run ? (run.epochs?.length || 0) : (statusInfo?.epoch ?? 0);
     let pct = 0;
-    if (st === "completed") pct = 100;
-    else if (statusInfo && statusInfo.run_id === run?.run_id && typeof statusInfo.progress === "number") {
+    if (activeState === "completed") {
+      pct = 100;
+    } else if (statusInfo && statusInfo.run_id === run?.run_id && typeof statusInfo.progress === "number") {
       pct = Math.max(0, Math.min(100, Math.round(statusInfo.progress * 100)));
     } else if (totalEpochs > 0) {
       pct = Math.max(0, Math.min(100, Math.round((currentEpoch / totalEpochs) * 100)));
     }
 
-    el("train-progress-bar").value = pct;
+    const bar = el("train-progress-bar");
+    if (bar) bar.value = pct;
     text("train-progress-pct", `${pct}%`);
 
     const explanation = run?.phase_explanation
       || statusInfo?.summary
       || (connected
-        ? "Dataset inspected. Choose Classroom Demo or Real PyTorch and click Start Training."
+        ? "Dataset inspected. Choose Classroom Demo or Real PyTorch to start training."
         : "Connect with your startup token to inspect dataset splits or run a training session.");
     text("train-phase-text", explanation);
 
     text("train-epoch-readout", totalEpochs > 0 ? `${currentEpoch} / ${totalEpochs}` : "—");
-    const latestEp = run?.epochs?.length ? run.epochs[run.epochs.length - 1] : null;
+    const latestEp = latestEpochForRun(run);
     const liveAcc = latestEp ? latestEp.val_accuracy : statusInfo?.val_accuracy;
-    text("train-live-acc", formatPct(liveAcc));
+    text("train-live-acc", formatCleanPct(liveAcc));
     const bestEp = bestEpochForRun(run);
-    text("train-best-acc", bestEp ? formatPct(bestEp.val_accuracy) : "—");
-
-    const modeBadge = el("training-mode-badge");
-    const readyBadge = el("training-ready-badge");
-    if (run) {
-      modeBadge.hidden = false;
-      const isDemo = run.mode === "demo";
-      modeBadge.textContent = isDemo ? "Classroom Demo" : "Real PyTorch";
-      modeBadge.className = `badge training-pill${isDemo ? " is-demo" : ""}`;
-      el("train-demo-banner").hidden = !isDemo;
-
-      readyBadge.hidden = false;
-      const bestAcc = bestEp ? bestEp.val_accuracy : liveAcc;
-      if (!run.model_ready) {
-        readyBadge.textContent = "Preview only";
-        readyBadge.className = "badge training-pill";
-      } else if (typeof bestAcc === "number" && bestAcc >= READY_ACCURACY_THRESHOLD) {
-        readyBadge.textContent = "Checkpoint saved";
-        readyBadge.className = "badge training-pill is-ready";
-      } else {
-        readyBadge.textContent = "Not accurate enough yet";
-        readyBadge.className = "badge training-pill is-demo";
-      }
-    } else {
-      modeBadge.hidden = true;
-      readyBadge.hidden = true;
-      el("train-demo-banner").hidden = true;
-    }
-
-    const errBanner = el("train-error-banner");
-    if (!notImprovingBanner && errBanner && errBanner.parentNode) {
-      notImprovingBanner = document.createElement("p");
-      notImprovingBanner.className = "notice warning";
-      notImprovingBanner.setAttribute("role", "status");
-      notImprovingBanner.textContent = "The AI is not improving yet. Its guesses are no better than chance. A teacher may need to check the settings.";
-      notImprovingBanner.hidden = true;
-      errBanner.parentNode.insertBefore(notImprovingBanner, errBanner);
-    }
-    if (notImprovingBanner) {
-      notImprovingBanner.hidden = !isStuckAtChance(run);
-    }
-    if (run && run.error) {
-      errBanner.hidden = false;
-      errBanner.textContent = run.error;
-    } else {
-      errBanner.hidden = true;
-      errBanner.textContent = "";
-    }
+    text("train-best-acc", bestEp ? formatCleanPct(bestEp.val_accuracy) : "—");
   }
 
-  function renderTrackedGallery() {
-    const run = currentRun;
-    const epochs = Array.isArray(run?.epochs) ? run.epochs : [];
-    const tracked = Array.isArray(run?.tracked_samples) ? run.tracked_samples : [];
-    const scrubber = el("epoch-scrubber");
-    const playBtn = el("scrubber-play");
-
-    if (!epochs.length || !tracked.length) {
-      scrubber.disabled = true;
-      scrubber.min = "1";
-      scrubber.max = "1";
-      scrubber.value = "1";
-      playBtn.disabled = true;
-      stopPlayback();
-      text("scrubber-epoch-label", "No epochs yet");
-      text("scrubber-metrics", "Start or select a run to scrub through validation drawings across epochs.");
-      el("tracked-empty").hidden = false;
-      el("tracked-gallery").hidden = true;
-      el("tracked-gallery").replaceChildren();
+  function populateVerdictStats(run, valAcc, trainAcc, chance, valCount) {
+    const statsRow = el("verdict-stats-row");
+    const hasVal = typeof valAcc === "number" && !Number.isNaN(valAcc);
+    if (!hasVal) {
+      if (statsRow) statsRow.hidden = true;
+      text("verdict-hero-stat", "—");
+      text("verdict-hero-label", "check drawings guessed right");
+      text("verdict-chance-stat", "—");
+      text("verdict-chance-label", `check accuracy (${formatCleanPct(chance)} is random)`);
+      text("verdict-train-stat", "—");
+      text("verdict-train-label", "on its own practice drawings");
       return;
     }
 
-    if (followLive) {
+    if (statsRow) statsRow.hidden = false;
+    const correctCount = valCount > 0 ? Math.round(valAcc * valCount) : null;
+    text("verdict-hero-stat", valCount > 0 ? `${correctCount} of ${valCount}` : formatCleanPct(valAcc));
+    text("verdict-hero-label", "check drawings guessed right");
+
+    text("verdict-chance-stat", formatCleanPct(valAcc));
+    const nearChance = Math.abs(valAcc - chance) <= 0.02 + 1e-9;
+    text(
+      "verdict-chance-label",
+      nearChance
+        ? "same as random guessing"
+        : `check accuracy (${formatCleanPct(chance)} is random)`
+    );
+
+    text("verdict-train-stat", formatCleanPct(trainAcc));
+    text("verdict-train-label", "on its own practice drawings");
+  }
+
+  function renderVerdictCard() {
+    const card = el("verdict-card");
+    const pill = el("verdict-status-pill");
+    const adviceEl = el("verdict-advice");
+    const modeBadge = el("training-mode-badge");
+    const readyBadge = el("training-ready-badge");
+    const demoBanner = el("train-demo-banner");
+    const notImprovingBanner = el("train-not-improving-banner");
+    const errBanner = el("train-error-banner");
+    const newRunBtn = el("btn-new-run");
+    const toggleSettingsBtn = el("btn-toggle-settings");
+
+    const run = currentRun;
+    const numClasses = getNumClasses(run);
+    const chance = 1 / numClasses;
+    const valCount = getValCount(run);
+    const latestEp = latestEpochForRun(run);
+    const bestEp = bestEpochForRun(run);
+    const valAcc = typeof latestEp?.val_accuracy === "number"
+      ? latestEp.val_accuracy
+      : (typeof bestEp?.val_accuracy === "number" ? bestEp.val_accuracy : statusInfo?.val_accuracy);
+    const trainAcc = typeof latestEp?.train_accuracy === "number" ? latestEp.train_accuracy : null;
+    const totalEpochs = plannedTotalEpochs(run);
+    const currentEpoch = run ? (run.epochs?.length || 0) : (statusInfo?.epoch ?? 0);
+
+    // Subtle secondary badges
+    if (readyBadge) {
+      readyBadge.hidden = true;
+      readyBadge.textContent = "";
+      readyBadge.className = "badge training-pill";
+    }
+    if (run && connected) {
+      const isDemo = run.mode === "demo";
+      if (modeBadge) {
+        modeBadge.hidden = false;
+        modeBadge.textContent = isDemo ? "Classroom Demo" : "Real PyTorch";
+        modeBadge.className = `badge training-pill${isDemo ? " is-demo" : ""}`;
+      }
+      if (demoBanner) {
+        demoBanner.hidden = !isDemo;
+        demoBanner.textContent = "Classroom demo mode: displays real student drawing previews with simulated learning curves. It does not replace the live Minecraft ONNX model.";
+      }
+    } else {
+      if (modeBadge) modeBadge.hidden = true;
+      if (demoBanner) demoBanner.hidden = true;
+    }
+
+    // Muted run label
+    if (run && connected) {
+      const shortId = formatShortRunId(run.run_id);
+      const modeText = run.mode === "real" ? "Real PyTorch" : "Classroom Demo";
+      const epText = totalEpochs > 0 ? ` · ${totalEpochs} ${totalEpochs === 1 ? "epoch" : "epochs"}` : "";
+      const statusText = formatStatusWord(run.state);
+      text("verdict-run-label", `Run ${shortId} · ${modeText}${epText} · ${statusText}`);
+    } else {
+      text("verdict-run-label", "");
+    }
+
+    // Reset default banners
+    if (notImprovingBanner) {
+      notImprovingBanner.hidden = true;
+      notImprovingBanner.textContent = "The AI is not improving yet. Its guesses are no better than chance. A teacher may need to check the settings.";
+    }
+    if (errBanner) {
+      errBanner.hidden = true;
+      errBanner.textContent = "";
+    }
+
+    // State 1: Not connected
+    if (!connected) {
+      if (card) card.className = "card verdict-card is-neutral";
+      if (pill) {
+        pill.className = "verdict-pill is-neutral";
+        pill.textContent = "Not connected";
+      }
+      text("verdict-headline", "Connect to your service to see training");
+      populateVerdictStats(null, null, null, chance, 0);
+      if (adviceEl) {
+        adviceEl.hidden = false;
+        adviceEl.textContent = "Open the connection details.";
+      }
+      if (newRunBtn) {
+        newRunBtn.disabled = false;
+        newRunBtn.textContent = "Open connection details";
+      }
+      if (toggleSettingsBtn) toggleSettingsBtn.disabled = true;
+      setSettingsOpen(false);
+      renderProgressStrip(null, "idle", false);
+      syncTabBadge("not-connected");
+      return;
+    }
+
+    const activeState = run ? run.state : (statusInfo ? statusInfo.state : "idle");
+    const isRunning = activeState === "running";
+    const hasErrorState = activeState === "failed" || Boolean(lastApiError && !isRunning);
+
+    if (toggleSettingsBtn) toggleSettingsBtn.disabled = false;
+
+    // State 5: Error
+    if (hasErrorState) {
+      const errorDetail = run?.error || lastApiError || statusInfo?.summary || "The training service reported an error.";
+      if (card) card.className = "card verdict-card is-err";
+      if (pill) {
+        pill.className = "verdict-pill is-err";
+        pill.textContent = "Problem";
+      }
+      text(
+        "verdict-headline",
+        activeState === "failed" ? "Training stopped with a problem" : "Could not reach training status"
+      );
+      populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+      if (adviceEl) {
+        adviceEl.hidden = false;
+        adviceEl.textContent = "Review the error details below and your training settings, then try starting a new run.";
+      }
+      if (errBanner) {
+        errBanner.hidden = false;
+        errBanner.textContent = errorDetail;
+      }
+      if (newRunBtn) {
+        newRunBtn.disabled = startingOrStopping;
+        newRunBtn.textContent = "Start a new run";
+      }
+      renderProgressStrip(run, "failed", false);
+      syncTabBadge("error");
+      return;
+    }
+
+    // State 2: Running
+    if (isRunning) {
+      if (card) card.className = "card verdict-card is-running";
+      if (pill) {
+        pill.className = "verdict-pill is-running";
+        pill.textContent = totalEpochs > 0
+          ? `Training · epoch ${currentEpoch} of ${totalEpochs}`
+          : "Training";
+      }
+      const learningAboveChance = typeof valAcc === "number" && valAcc > chance + 0.05;
+      text("verdict-headline", learningAboveChance ? "The AI is learning" : "Still warming up");
+      populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+      if (adviceEl) {
+        adviceEl.hidden = true;
+        adviceEl.textContent = "";
+      }
+      if (newRunBtn) {
+        newRunBtn.disabled = true;
+        newRunBtn.textContent = "Start a new run";
+      }
+      if (notImprovingBanner) {
+        notImprovingBanner.hidden = !isStuckAtChance(run);
+      }
+      renderProgressStrip(run, "running", false);
+      syncTabBadge("running");
+      return;
+    }
+
+    // Connected, Idle (no runs yet)
+    if (!run || activeState === "idle") {
+      if (card) card.className = "card verdict-card is-neutral";
+      if (pill) {
+        pill.className = "verdict-pill is-neutral";
+        pill.textContent = "No runs yet";
+      }
+      text("verdict-headline", "Start a run to train the AI");
+      populateVerdictStats(null, null, null, chance, 0);
+      if (adviceEl) {
+        adviceEl.hidden = false;
+        adviceEl.textContent = "Choose Classroom Demo or Real PyTorch in training settings to begin.";
+      }
+      if (newRunBtn) {
+        newRunBtn.disabled = startingOrStopping;
+        newRunBtn.textContent = "Start a new run";
+      }
+      renderProgressStrip(null, "idle", false);
+      syncTabBadge("idle");
+      return;
+    }
+
+    // Stopped / Cancelled early
+    if (activeState === "cancelled") {
+      if (card) card.className = "card verdict-card is-warn";
+      if (pill) {
+        pill.className = "verdict-pill is-warn";
+        pill.textContent = "Stopped · not ready for Minecraft";
+      }
+      text("verdict-headline", "Training was stopped early");
+      populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+      if (adviceEl) {
+        adviceEl.hidden = false;
+        adviceEl.textContent = "Start a new run when you are ready to train again.";
+      }
+      if (newRunBtn) {
+        newRunBtn.disabled = startingOrStopping;
+        newRunBtn.textContent = "Start a new run";
+      }
+      renderProgressStrip(run, "cancelled", false);
+      syncTabBadge("not-ready");
+      return;
+    }
+
+    // Completed run: State 4 (Ready) vs State 3 (Finished, not ready)
+    const isReady = typeof valAcc === "number" && valAcc > READY_ACCURACY_THRESHOLD;
+    if (isReady) {
+      if (card) card.className = "card verdict-card is-ok";
+      if (pill) {
+        pill.className = "verdict-pill is-ok";
+        pill.textContent = "Ready for Minecraft";
+      }
+      text("verdict-headline", "The AI is ready");
+      populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+      if (adviceEl) {
+        adviceEl.hidden = true;
+        adviceEl.textContent = "";
+      }
+      if (newRunBtn) {
+        newRunBtn.disabled = startingOrStopping;
+        newRunBtn.textContent = "Start a new run";
+      }
+      renderProgressStrip(run, "completed", true);
+      syncTabBadge("ready");
+      return;
+    }
+
+    // State 3: Finished, accuracy <= READY_ACCURACY_THRESHOLD
+    const stuck = isStuckAtChance(run);
+    if (card) card.className = "card verdict-card is-warn";
+    if (pill) {
+      pill.className = "verdict-pill is-warn";
+      pill.textContent = "Finished · not ready for Minecraft";
+    }
+    text("verdict-headline", stuck ? "The AI is not learning yet" : "The AI needs more practice");
+    populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+    if (adviceEl) {
+      adviceEl.hidden = false;
+      adviceEl.textContent = "Try collecting more drawings of each planet, then start a new run.";
+    }
+    if (notImprovingBanner) {
+      notImprovingBanner.hidden = !stuck;
+    }
+    if (newRunBtn) {
+      newRunBtn.disabled = startingOrStopping;
+      newRunBtn.textContent = "Start a new run";
+    }
+    renderProgressStrip(run, "completed", false);
+    syncTabBadge("not-ready");
+  }
+
+  function renderStage() {
+    const run = currentRun;
+    const epochs = Array.isArray(run?.epochs) ? run.epochs : [];
+    const tracked = Array.isArray(run?.tracked_samples) ? run.tracked_samples.slice(0, 10) : [];
+    const scrubber = el("epoch-scrubber");
+    const playBtn = el("scrubber-play");
+    const followWrap = el("scrubber-follow-wrap");
+    const metricsEl = el("scrubber-metrics");
+    const emptyEl = el("tracked-empty");
+    const galleryEl = el("tracked-gallery");
+
+    const isLiveRun = Boolean(statusInfo && statusInfo.state === "running" && run && statusInfo.run_id === run.run_id);
+    if (followWrap) followWrap.hidden = !isLiveRun;
+
+    if (!epochs.length || !tracked.length) {
+      if (scrubber) {
+        scrubber.disabled = true;
+        scrubber.min = "1";
+        scrubber.max = "1";
+        scrubber.value = "1";
+      }
+      if (playBtn) playBtn.disabled = true;
+      stopPlayback();
+      const planned = plannedTotalEpochs(run);
+      text("scrubber-epoch-label", planned > 0 ? `Epoch 0 of ${planned}` : "Epoch 0 of 0");
+      if (metricsEl) {
+        metricsEl.hidden = true;
+        metricsEl.textContent = "";
+      }
+      if (emptyEl) emptyEl.hidden = false;
+      if (galleryEl) galleryEl.hidden = true;
+      const barEl = el("stage-planet-bar");
+      if (barEl) barEl.replaceChildren();
+      const top3El = el("stage-top3");
+      if (top3El) top3El.replaceChildren();
+      return;
+    }
+
+    if (followLive && isLiveRun) {
       scrubEpoch = epochs.length;
     } else {
       scrubEpoch = Math.max(1, Math.min(epochs.length, scrubEpoch));
     }
 
-    scrubber.disabled = false;
-    scrubber.min = "1";
-    scrubber.max = String(epochs.length);
-    scrubber.value = String(scrubEpoch);
-    playBtn.disabled = epochs.length < 2;
+    if (scrubber) {
+      scrubber.disabled = false;
+      scrubber.min = "1";
+      scrubber.max = String(epochs.length);
+      scrubber.value = String(scrubEpoch);
+    }
+    if (playBtn) {
+      playBtn.disabled = epochs.length < 2;
+    }
+    updatePlayButtonLabel();
 
     const ep = epochs[scrubEpoch - 1];
-    const phaseLabel = ep.phase === "warmup" ? "Warm-up" : "Fine-tuning";
-    const totalEpochs = plannedTotalEpochs(run) || epochs.length;
-    text("scrubber-epoch-label", `Epoch ${ep.epoch} of ${totalEpochs} · ${phaseLabel}`);
-    text(
-      "scrubber-metrics",
-      `Validation accuracy ${formatPct(ep.val_accuracy)} · Train accuracy ${formatPct(ep.train_accuracy)} · Loss ${formatNum(ep.val_loss)}${ep.is_best ? " · Best so far" : ""}`
-    );
+    const totalEpochs = Math.max(epochs.length, plannedTotalEpochs(run) || epochs.length);
+    text("scrubber-epoch-label", `Epoch ${ep.epoch} of ${totalEpochs}`);
+    if (metricsEl) {
+      metricsEl.hidden = false;
+      metricsEl.textContent = `Check drawings: ${formatCleanPct(ep.val_accuracy)} · Practice drawings: ${formatCleanPct(ep.train_accuracy)}`;
+    }
 
     const predBySample = new Map();
     for (const sp of ep.sample_predictions || []) {
       predBySample.set(sp.sample_id, sp);
     }
 
-    const summary = run?.dataset_summary || datasetInfo?.dataset_summary;
-    const cards = tracked.slice(0, 10).map((sample) => {
-      const pred = predBySample.get(sample.sample_id);
-      const card = document.createElement("article");
-      const isCorrect = Boolean(pred && pred.correct);
-      card.className = `sample-card ${isCorrect ? "is-correct" : "is-learning"}`;
+    const summary = getSummary(run);
+    if (!selectedSampleId || !tracked.some((s) => s.sample_id === selectedSampleId)) {
+      selectedSampleId = tracked[0].sample_id;
+    }
+    const selectedSample = tracked.find((s) => s.sample_id === selectedSampleId) || tracked[0];
+    const selectedPred = predBySample.get(selectedSample.sample_id) || null;
+    const trueName = selectedSample.display_name || planetLabel(selectedSample.true_label, summary);
 
-      const top = document.createElement("div");
-      top.className = "sample-card-top";
-
-      const frame = document.createElement("div");
-      frame.className = "sample-thumb-frame";
-      const img = document.createElement("img");
-      img.alt = `Student drawing of ${sample.display_name || planetLabel(sample.true_label, summary)}`;
-      const src = thumbSrc(sample.thumbnail);
+    // Left: single drawing image + caption
+    const img = el("stage-drawing-img");
+    if (img) {
+      img.alt = `Student drawing of ${trueName}`;
+      const src = thumbSrc(selectedSample.thumbnail);
       if (src) img.src = src;
-      frame.append(img);
+      else img.removeAttribute("src");
+    }
+    const captionEl = el("stage-drawing-caption");
+    if (captionEl) {
+      const strong = document.createElement("strong");
+      strong.textContent = trueName;
+      captionEl.replaceChildren(document.createTextNode("Student drawing · "), strong);
+    }
 
-      const meta = document.createElement("div");
-      meta.className = "sample-meta";
-
-      const trueRow = document.createElement("div");
-      trueRow.className = "sample-true";
-      trueRow.textContent = sample.display_name || planetLabel(sample.true_label, summary);
-
-      const statusPill = document.createElement("span");
-      statusPill.className = `status-tag ${isCorrect ? "ok" : "warn"}`;
-      statusPill.textContent = isCorrect ? "Correct" : "Still learning";
-
-      const guessRow = document.createElement("div");
-      guessRow.className = "sample-guess";
-      guessRow.textContent = pred
-        ? `AI guessed: ${planetLabel(pred.predicted_label, summary)} (${formatPct(pred.confidence, 0)})`
-        : "No prediction for this epoch";
-
-      meta.append(trueRow, statusPill, guessRow);
-      top.append(frame, meta);
-
-      const top3List = document.createElement("ul");
-      top3List.className = "sample-top3";
-      for (const item of (pred?.top3 || []).slice(0, 3)) {
+    // Right: top-3 heading, bars, and honest callout
+    text("stage-guesses-heading", `AI's top guesses at epoch ${ep.epoch}`);
+    const top3List = el("stage-top3");
+    const top3Items = Array.isArray(selectedPred?.top3) ? selectedPred.top3.slice(0, 3) : [];
+    if (top3List) {
+      top3List.replaceChildren(...top3Items.map((item) => {
         const li = document.createElement("li");
-        li.className = `conf-row${item.label === sample.true_label ? " is-true" : ""}`;
+        li.className = `conf-row${item.label === selectedSample.true_label ? " is-true" : ""}`;
 
         const lbl = document.createElement("span");
         lbl.className = "conf-label";
@@ -502,20 +838,398 @@
 
         const pctSpan = document.createElement("span");
         pctSpan.className = "conf-pct";
-        pctSpan.textContent = formatPct(item.confidence, 0);
+        pctSpan.textContent = formatCleanPct(item.confidence);
 
         li.append(lbl, bar, pctSpan);
-        top3List.append(li);
-      }
+        return li;
+      }));
+    }
 
-      card.append(top, top3List);
-      return card;
+    const callout = el("stage-callout");
+    if (callout) {
+      if (!selectedPred) {
+        callout.className = "notice stage-callout";
+        callout.textContent = "No prediction recorded for this epoch.";
+      } else if (selectedPred.correct) {
+        callout.className = "notice success stage-callout";
+        const strongTrue = document.createElement("strong");
+        strongTrue.textContent = trueName;
+        callout.replaceChildren(
+          document.createTextNode("Correct answer: "),
+          strongTrue,
+          document.createTextNode(`. The AI guessed it right at ${formatCleanPct(selectedPred.confidence)}.`)
+        );
+      } else {
+        callout.className = "notice warning stage-callout";
+        const predName = planetLabel(selectedPred.predicted_label, summary);
+        const equallyUnsure = top3Items.length >= 2 && (top3Items[0].confidence - top3Items[1].confidence) <= 0.025;
+        const strongTrue = document.createElement("strong");
+        strongTrue.textContent = trueName;
+        const strongPred = document.createElement("strong");
+        strongPred.textContent = predName;
+        callout.replaceChildren(
+          document.createTextNode("Correct answer: "),
+          strongTrue,
+          document.createTextNode(". The AI said "),
+          strongPred,
+          document.createTextNode(equallyUnsure ? ", and it is equally unsure about every planet." : ".")
+        );
+      }
+    }
+
+    // Bottom: 10 planet selector buttons (colour + icon + sr-only status text)
+    const planetBar = el("stage-planet-bar");
+    if (planetBar) {
+      const hadFocusInside = planetBar.contains(document.activeElement);
+      let focusedBtn = null;
+      const buttons = tracked.map((sample) => {
+        const pred = predBySample.get(sample.sample_id);
+        const isCorrect = Boolean(pred && pred.correct);
+        const isSelected = sample.sample_id === selectedSample.sample_id;
+        const name = sample.display_name || planetLabel(sample.true_label, summary);
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `planet-btn ${isCorrect ? "is-correct" : "is-wrong"}${isSelected ? " is-selected" : ""}`;
+        btn.setAttribute("aria-pressed", String(isSelected));
+
+        const icon = document.createElement("span");
+        icon.className = "planet-btn-icon";
+        icon.setAttribute("aria-hidden", "true");
+        icon.textContent = isCorrect ? "✓" : "✗";
+
+        const labelSpan = document.createElement("span");
+        labelSpan.className = "planet-btn-name";
+        labelSpan.textContent = name;
+
+        const srStatus = document.createElement("span");
+        srStatus.className = "sr-only";
+        srStatus.textContent = isCorrect ? " (correct)" : " (wrong)";
+
+        btn.append(icon, labelSpan, srStatus);
+        btn.addEventListener("click", () => {
+          selectedSampleId = sample.sample_id;
+          renderStage();
+        });
+        if (isSelected) focusedBtn = btn;
+        return btn;
+      });
+      planetBar.replaceChildren(...buttons);
+      if (hadFocusInside && focusedBtn) {
+        focusedBtn.focus();
+      }
+    }
+
+    if (emptyEl) emptyEl.hidden = true;
+    if (galleryEl) galleryEl.hidden = false;
+  }
+
+  function renderEpochGrid() {
+    const grid = el("epoch-grid");
+    if (!grid) return;
+    const run = currentRun;
+    const epochs = Array.isArray(run?.epochs) ? run.epochs : [];
+    const tracked = Array.isArray(run?.tracked_samples) ? run.tracked_samples.slice(0, 10) : [];
+
+    if (!epochs.length || !tracked.length) {
+      grid.replaceChildren();
+      grid.setAttribute("aria-label", "No epochs recorded yet.");
+      text("epoch-grid-summary", "Start or select a run to see which planets the AI got right in each epoch.");
+      return;
+    }
+
+    const totalEpochs = Math.max(epochs.length, plannedTotalEpochs(run) || epochs.length);
+    const summary = getSummary(run);
+    const predMaps = epochs.map((ep) => {
+      const m = new Map();
+      for (const sp of ep.sample_predictions || []) {
+        m.set(sp.sample_id, sp);
+      }
+      return m;
     });
 
-    el("tracked-empty").hidden = true;
-    const gallery = el("tracked-gallery");
-    gallery.hidden = false;
-    gallery.replaceChildren(...cards);
+    let filledCount = 0;
+    const totalCells = tracked.length * totalEpochs;
+    const frag = document.createDocumentFragment();
+
+    for (const sample of tracked) {
+      const row = document.createElement("div");
+      row.className = "epoch-grid-row";
+
+      const label = document.createElement("span");
+      label.className = "epoch-grid-label";
+      const sampleName = sample.display_name || planetLabel(sample.true_label, summary);
+      label.textContent = sampleName;
+
+      const cellsWrap = document.createElement("div");
+      cellsWrap.className = "epoch-grid-cells";
+
+      for (let e = 1; e <= totalEpochs; e++) {
+        const cell = document.createElement("span");
+        const epObj = epochs[e - 1] || null;
+        let stateCls = "is-pending";
+        let stateLabel = "pending";
+        if (epObj) {
+          const pred = predMaps[e - 1].get(sample.sample_id);
+          if (pred && pred.correct) {
+            stateCls = "is-correct";
+            stateLabel = "correct";
+            filledCount++;
+          } else {
+            stateCls = "is-wrong";
+            stateLabel = "wrong";
+          }
+        }
+        const currentCls = e === scrubEpoch ? " is-current" : "";
+        cell.className = `epoch-cell ${stateCls}${currentCls}`;
+        cell.title = `${sampleName} · Epoch ${e}: ${stateLabel}`;
+        cellsWrap.append(cell);
+      }
+
+      row.append(label, cellsWrap);
+      frag.append(row);
+    }
+
+    // Bottom axis row: first (1), middle, last (totalEpochs)
+    const axisRow = document.createElement("div");
+    axisRow.className = "epoch-grid-axis";
+    axisRow.setAttribute("aria-hidden", "true");
+
+    const axisSpacer = document.createElement("span");
+    axisSpacer.className = "epoch-grid-label";
+
+    const axisLabels = document.createElement("div");
+    axisLabels.className = "epoch-grid-axis-labels";
+
+    const firstLbl = document.createElement("span");
+    firstLbl.textContent = "1";
+    axisLabels.append(firstLbl);
+
+    if (totalEpochs >= 3) {
+      const midLbl = document.createElement("span");
+      midLbl.textContent = String(Math.round((1 + totalEpochs) / 2));
+      axisLabels.append(midLbl);
+    }
+    if (totalEpochs >= 2) {
+      const lastLbl = document.createElement("span");
+      lastLbl.textContent = String(totalEpochs);
+      axisLabels.append(lastLbl);
+    }
+
+    axisRow.append(axisSpacer, axisLabels);
+    frag.append(axisRow);
+
+    grid.replaceChildren(frag);
+
+    const ratio = totalCells > 0 ? filledCount / totalCells : 0;
+    const summaryText = ratio < 0.25
+      ? `Only ${filledCount} of ${totalCells} squares are filled.`
+      : `${filledCount} of ${totalCells} squares are filled.`;
+    text("epoch-grid-summary", summaryText);
+    grid.setAttribute(
+      "aria-label",
+      `Epoch-by-epoch learning grid across ${tracked.length} planets and ${totalEpochs} epochs. ${summaryText}`
+    );
+  }
+
+  function renderClassroomAccuracyChart() {
+    const svg = el("classroom-acc-svg");
+    if (!svg) return;
+    const run = currentRun;
+    const epochs = Array.isArray(run?.epochs) ? run.epochs : [];
+
+    const W = 520;
+    const H = 240;
+    const pad = { left: 48, right: 20, top: 20, bottom: 34 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+    if (!epochs.length) {
+      const emptyMsg = createSvgElement(svg, "text", {
+        x: W / 2,
+        y: H / 2,
+        "text-anchor": "middle",
+        "dominant-baseline": "middle",
+        "font-size": 13,
+        class: "acc-axis-label",
+      });
+      emptyMsg.textContent = "Accuracy appears after epoch 1 finishes.";
+      svg.replaceChildren(emptyMsg);
+      svg.setAttribute("aria-label", "Accuracy over time chart. No epochs recorded yet.");
+      text("accuracy-best-callout", "Best: —");
+      text("classroom-acc-summary", "Accuracy on check drawings and practice drawings will appear after epoch 1 finishes.");
+      return;
+    }
+
+    const numClasses = getNumClasses(run);
+    const chance = 1 / numClasses;
+    const chancePct = formatCleanPct(chance);
+    const totalX = Math.max(epochs.length, plannedTotalEpochs(run) || epochs.length);
+
+    const allVals = epochs
+      .flatMap((ep) => [ep.val_accuracy, ep.train_accuracy])
+      .filter((v) => typeof v === "number" && Number.isFinite(v));
+    const maxVal = Math.max(chance, ...allVals, 0);
+
+    let yMax = 1.0;
+    if (maxVal <= 0.38) yMax = 0.4;
+    else if (maxVal <= 0.58) yMax = 0.6;
+    else if (maxVal <= 0.78) yMax = 0.8;
+
+    const xForEpoch = (epNum) => {
+      if (totalX <= 1) return pad.left + plotW / 2;
+      return pad.left + ((epNum - 1) / (totalX - 1)) * plotW;
+    };
+    const yForVal = (v) => {
+      const clamped = Math.max(0, Math.min(yMax, v));
+      return pad.top + plotH - (clamped / yMax) * plotH;
+    };
+
+    const nodes = [];
+
+    // Horizontal grid lines and Y-axis ticks (12px font)
+    const ySteps = yMax === 0.6 ? 3 : 4;
+    for (let i = 0; i <= ySteps; i++) {
+      const val = (i / ySteps) * yMax;
+      const y = yForVal(val);
+      nodes.push(createSvgElement(svg, "line", {
+        x1: pad.left,
+        y1: y.toFixed(1),
+        x2: pad.left + plotW,
+        y2: y.toFixed(1),
+        class: "acc-grid-line",
+      }));
+      const lbl = createSvgElement(svg, "text", {
+        x: pad.left - 8,
+        y: y.toFixed(1),
+        "text-anchor": "end",
+        "dominant-baseline": "middle",
+        "font-size": 12,
+        class: "acc-axis-label",
+      });
+      lbl.textContent = `${Math.round(val * 100)}%`;
+      nodes.push(lbl);
+    }
+
+    // X-axis epoch labels (12px font)
+    const xStep = Math.max(1, Math.ceil(totalX / 5));
+    const xTicks = [];
+    for (let e = 1; e <= totalX; e += xStep) {
+      xTicks.push(e);
+    }
+    if (totalX > 1 && xTicks[xTicks.length - 1] !== totalX) {
+      if (totalX - xTicks[xTicks.length - 1] < xStep / 2 && xTicks.length > 1) {
+        xTicks[xTicks.length - 1] = totalX;
+      } else {
+        xTicks.push(totalX);
+      }
+    }
+    for (const tickEp of xTicks) {
+      const x = xForEpoch(tickEp);
+      const xLbl = createSvgElement(svg, "text", {
+        x: x.toFixed(1),
+        y: H - 10,
+        "text-anchor": "middle",
+        "font-size": 12,
+        class: "acc-axis-label",
+      });
+      xLbl.textContent = String(tickEp);
+      nodes.push(xLbl);
+    }
+
+    // Random guessing reference line
+    const chanceY = yForVal(chance);
+    nodes.push(createSvgElement(svg, "line", {
+      x1: pad.left,
+      y1: chanceY.toFixed(1),
+      x2: pad.left + plotW,
+      y2: chanceY.toFixed(1),
+      "stroke-dasharray": "5 4",
+      class: "acc-chance-line",
+    }));
+    const chanceLabelY = chanceY - 6 < pad.top + 14 ? chanceY + 15 : chanceY - 6;
+    const chanceText = createSvgElement(svg, "text", {
+      x: pad.left + plotW - 2,
+      y: chanceLabelY.toFixed(1),
+      "text-anchor": "end",
+      "font-size": 12,
+      class: "acc-chance-label",
+    });
+    chanceText.textContent = `Random guessing (${chancePct})`;
+    nodes.push(chanceText);
+
+    // Practice drawings line (train_accuracy, dashed, square end marker)
+    const trainPts = epochs
+      .filter((ep) => typeof ep.train_accuracy === "number" && Number.isFinite(ep.train_accuracy))
+      .map((ep) => ({ x: xForEpoch(ep.epoch), y: yForVal(ep.train_accuracy), ep }));
+    if (trainPts.length) {
+      if (trainPts.length >= 2) {
+        const d = trainPts
+          .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+          .join(" ");
+        nodes.push(createSvgElement(svg, "path", {
+          d,
+          fill: "none",
+          "stroke-dasharray": "6 4",
+          class: "acc-line-train",
+        }));
+      }
+      const lastTrain = trainPts[trainPts.length - 1];
+      nodes.push(createSvgElement(svg, "rect", {
+        x: (lastTrain.x - 4).toFixed(1),
+        y: (lastTrain.y - 4).toFixed(1),
+        width: 8,
+        height: 8,
+        class: "acc-marker-train",
+      }));
+    }
+
+    // Check drawings line (val_accuracy, solid, circle end marker)
+    const valPts = epochs
+      .filter((ep) => typeof ep.val_accuracy === "number" && Number.isFinite(ep.val_accuracy))
+      .map((ep) => ({ x: xForEpoch(ep.epoch), y: yForVal(ep.val_accuracy), ep }));
+    if (valPts.length) {
+      if (valPts.length >= 2) {
+        const d = valPts
+          .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+          .join(" ");
+        nodes.push(createSvgElement(svg, "path", {
+          d,
+          fill: "none",
+          class: "acc-line-val",
+        }));
+      }
+      const lastVal = valPts[valPts.length - 1];
+      nodes.push(createSvgElement(svg, "circle", {
+        cx: lastVal.x.toFixed(1),
+        cy: lastVal.y.toFixed(1),
+        r: 4.5,
+        class: "acc-marker-val",
+      }));
+
+      // Active scrubbed epoch ring
+      const activePt = valPts.find((p) => p.ep.epoch === scrubEpoch);
+      if (activePt) {
+        nodes.push(createSvgElement(svg, "circle", {
+          cx: activePt.x.toFixed(1),
+          cy: activePt.y.toFixed(1),
+          r: 7,
+          fill: "none",
+          class: "acc-line-val",
+        }));
+      }
+    }
+
+    svg.replaceChildren(...nodes);
+
+    const best = bestEpochForRun(run);
+    const latest = epochs[epochs.length - 1];
+    text("accuracy-best-callout", best ? `Best: ${formatCleanPct(best.val_accuracy)} (epoch ${best.epoch})` : "Best: —");
+    const summaryStr = `Epoch ${latest.epoch} of ${totalX}: ${formatCleanPct(latest.val_accuracy)} on check drawings, ${formatCleanPct(latest.train_accuracy)} on practice drawings. Random guessing is ${chancePct}.`;
+    text("classroom-acc-summary", summaryStr);
+    svg.setAttribute("aria-label", `Accuracy over time chart. ${summaryStr}`);
   }
 
   function prepareCanvas(canvas, logicalHeight) {
@@ -530,7 +1244,428 @@
     return { ctx, width, height };
   }
 
+  function renderDeveloperDatasetCanvas() {
+    const summary = getSummary(currentRun);
+    const canvas = el("dataset-balance-canvas");
+    const listEl = el("dataset-balance-list");
+
+    if (!summary || !Array.isArray(summary.per_class) || !summary.per_class.length) {
+      if (listEl) listEl.replaceChildren();
+      if (canvas) {
+        const { ctx, width, height } = prepareCanvas(canvas, 240);
+        ctx.fillStyle = tokenColor("--solaria-chart-bg", "#EEF1F8");
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = tokenColor("--solaria-chart-axis", "#384056");
+        ctx.font = "600 13px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("Dataset split bars load once connected.", width / 2, height / 2);
+      }
+      return;
+    }
+
+    const rows = summary.per_class;
+    if (listEl) {
+      listEl.replaceChildren(...rows.map((row) => {
+        const li = document.createElement("li");
+        li.textContent = `${row.display_name || planetLabel(row.label, summary)}: ${row.train} train, ${row.val} val, ${row.test} test (${row.total} total)`;
+        return li;
+      }));
+    }
+
+    if (!canvas) return;
+    const rowHeight = 24;
+    const canvasHeight = Math.max(200, rows.length * rowHeight + 16);
+    const { ctx, width, height } = prepareCanvas(canvas, canvasHeight);
+    const bg = tokenColor("--solaria-chart-bg", "#EEF1F8");
+    const axisColor = tokenColor("--solaria-chart-axis", "#384056");
+    const trainColor = tokenColor("--solaria-split-train", "#136B82");
+    const valColor = tokenColor("--solaria-split-val", "#186E4C");
+    const testColor = tokenColor("--solaria-split-test", "#555E74");
+
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, width, height);
+
+    const labelW = 92;
+    const countW = 72;
+    const barMaxW = Math.max(60, width - labelW - countW - 14);
+    const maxTotal = Math.max(1, ...rows.map((r) => Number(r.total || (r.train + r.val + r.test) || 1)));
+
+    ctx.font = "600 13px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+
+    rows.forEach((row, idx) => {
+      const y = 8 + idx * rowHeight;
+      const barY = y + 4;
+      const barH = 14;
+
+      ctx.fillStyle = axisColor;
+      ctx.textAlign = "left";
+      ctx.fillText(row.display_name || planetLabel(row.label, summary), 6, y + rowHeight / 2);
+
+      let cursorX = labelW;
+      const segments = [
+        { val: Number(row.train || 0), color: trainColor },
+        { val: Number(row.val || 0), color: valColor },
+        { val: Number(row.test || 0), color: testColor },
+      ];
+      for (const seg of segments) {
+        if (seg.val <= 0) continue;
+        const w = Math.max(2, (seg.val / maxTotal) * barMaxW);
+        ctx.fillStyle = seg.color;
+        ctx.fillRect(cursorX, barY, w, barH);
+        cursorX += w;
+      }
+
+      ctx.fillStyle = axisColor;
+      ctx.textAlign = "right";
+      ctx.fillText(`${row.train}/${row.val}/${row.test}`, width - 6, y + rowHeight / 2);
+    });
+  }
+
+  function renderDatasetBalance() {
+    const summary = getSummary(currentRun);
+    const badge = el("dataset-balance-badge");
+    const totalsEl = el("dataset-split-totals");
+    const splitSvg = el("dataset-split-bar");
+    const smallWarn = el("dataset-small-warning");
+
+    if (!summary || !Array.isArray(summary.per_class) || !summary.per_class.length) {
+      if (badge) {
+        badge.textContent = "No dataset";
+        badge.className = "badge";
+      }
+      text("dataset-stat-train", "—");
+      text("dataset-stat-val", "—");
+      text("dataset-stat-test", "—");
+      if (splitSvg) {
+        splitSvg.replaceChildren();
+        splitSvg.setAttribute("aria-label", "No dataset loaded yet");
+      }
+      if (totalsEl) {
+        totalsEl.replaceChildren(document.createTextNode("Connect to view how your drawings are split."));
+      }
+      if (smallWarn) {
+        smallWarn.hidden = true;
+        smallWarn.textContent = "";
+      }
+      text("dataset-balance-note", "Connect to inspect how student drawings are split across learning, checking, and final testing.");
+      renderDeveloperDatasetCanvas();
+      return;
+    }
+
+    const statusMap = {
+      balanced: { label: "Even across planets", cls: "badge" },
+      mild_imbalance: { label: "Mild imbalance", cls: "badge training-pill is-demo" },
+      severe_imbalance: { label: "Needs more drawings", cls: "badge training-header-badge is-err" },
+    };
+    const badgeInfo = statusMap[summary.balance_status] || { label: summary.balance_status || "Inspected", cls: "badge" };
+    if (badge) {
+      badge.textContent = badgeInfo.label;
+      badge.className = badgeInfo.cls;
+    }
+
+    const splits = summary.splits || { train: 0, val: 0, test: 0 };
+    const trainCount = Number(splits.train || 0);
+    const valCount = Number(splits.val || 0);
+    const testCount = Number(splits.test || 0);
+    const totalCount = trainCount + valCount + testCount;
+
+    text("dataset-stat-train", String(trainCount));
+    text("dataset-stat-val", String(valCount));
+    text("dataset-stat-test", String(testCount));
+
+    if (splitSvg) {
+      splitSvg.setAttribute("viewBox", "0 0 300 20");
+      if (totalCount > 0) {
+        const wTrain = (trainCount / totalCount) * 300;
+        const wVal = (valCount / totalCount) * 300;
+        const wTest = Math.max(0, 300 - wTrain - wVal);
+        const segs = [];
+        if (wTrain > 0) {
+          segs.push(createSvgElement(splitSvg, "rect", {
+            x: 0,
+            y: 0,
+            width: wTrain.toFixed(2),
+            height: 20,
+            class: "split-seg-train",
+          }));
+        }
+        if (wVal > 0) {
+          segs.push(createSvgElement(splitSvg, "rect", {
+            x: wTrain.toFixed(2),
+            y: 0,
+            width: wVal.toFixed(2),
+            height: 20,
+            class: "split-seg-val",
+          }));
+        }
+        if (wTest > 0) {
+          segs.push(createSvgElement(splitSvg, "rect", {
+            x: (wTrain + wVal).toFixed(2),
+            y: 0,
+            width: wTest.toFixed(2),
+            height: 20,
+            class: "split-seg-test",
+          }));
+        }
+        splitSvg.replaceChildren(...segs);
+        splitSvg.setAttribute(
+          "aria-label",
+          `Dataset split bar: ${trainCount} drawings to learn from, ${valCount} to check with, ${testCount} to test at the end.`
+        );
+      } else {
+        splitSvg.replaceChildren();
+        splitSvg.setAttribute("aria-label", "No drawings in dataset");
+      }
+    }
+
+    if (totalsEl) {
+      const makeChip = (dotCls, labelText) => {
+        const span = document.createElement("span");
+        span.className = "split-chip";
+        const dot = document.createElement("span");
+        dot.className = `split-dot ${dotCls}`;
+        span.append(dot, document.createTextNode(labelText));
+        return span;
+      };
+      totalsEl.replaceChildren(
+        makeChip("split-dot-train", `Learn: ${trainCount}`),
+        makeChip("split-dot-val", `Check: ${valCount}`),
+        makeChip("split-dot-test", `Test: ${testCount}`),
+        document.createTextNode(`Total: ${summary.total_images ?? totalCount}`)
+      );
+    }
+
+    // Plain-language small-set note when valCount < SMALL_VAL_SET_THRESHOLD
+    if (smallWarn) {
+      if (valCount > 0 && valCount < SMALL_VAL_SET_THRESHOLD) {
+        const trainPerClass = summary.per_class.map((r) => Number(r.train || 0));
+        const minTrain = Math.min(...trainPerClass);
+        const maxTrain = Math.max(...trainPerClass);
+        const stepPts = Math.round((100 / valCount) * 10) / 10;
+        const perPlanetPhrase = minTrain === maxTrain
+          ? `Each planet has only ${minTrain} drawings to learn from.`
+          : `Each planet has only ${minTrain} to ${maxTrain} drawings to learn from.`;
+        smallWarn.textContent = `${perPlanetPhrase} With ${valCount} check drawings, each one moves accuracy by ${stepPts} points, so results can jump around.`;
+        smallWarn.hidden = false;
+      } else {
+        smallWarn.hidden = true;
+        smallWarn.textContent = "";
+      }
+    }
+
+    text(
+      "dataset-balance-note",
+      summary.balance_note || `${summary.total_images ?? totalCount} total drawings across ${summary.per_class.length} planets.`
+    );
+
+    renderDeveloperDatasetCanvas();
+  }
+
+  function normalizeAugExamples(examples, summary) {
+    if (!Array.isArray(examples)) return [];
+    return examples.slice(0, 4).map((item) => {
+      const label = item.label || item.class_id || "";
+      const title = item.display_name || planetLabel(label, summary);
+      const origThumb = item.original?.thumbnail || item.original_thumbnail || (item.original?.base64 ? item.original : null);
+      const rawVariants = item.variants || item.augmented || item.copies || item.examples || [];
+      const variants = rawVariants.slice(0, 3).map((v) => ({
+        thumbnail: v.thumbnail || v.image || (v.base64 ? v : null),
+        caption: v.caption || v.description || v.label || "Practice copy",
+      }));
+      return { label, title, origThumb, variants };
+    });
+  }
+
+  function buildHowStepImageFrame(thumb, altText, extraFrameClass = "") {
+    const frame = document.createElement("div");
+    frame.className = extraFrameClass ? `how-step-frame ${extraFrameClass}` : "how-step-frame";
+    const src = thumbSrc(thumb);
+    if (src) {
+      const img = document.createElement("img");
+      img.alt = altText;
+      img.src = src;
+      frame.append(img);
+    } else {
+      const placeholder = document.createElement("span");
+      placeholder.className = "how-step-placeholder muted small";
+      placeholder.textContent = connected ? "No drawing preview available" : "Connect to view a student drawing";
+      frame.append(placeholder);
+    }
+    return frame;
+  }
+
+  function renderPreprocessingAndAugmentations() {
+    const summary = getSummary(currentRun);
+    const augList = normalizeAugExamples(summary?.augmentation_examples, summary);
+    const tracked = Array.isArray(currentRun?.tracked_samples) ? currentRun.tracked_samples : [];
+
+    const primaryAug = augList[0] || null;
+    const primaryTracked = tracked[0] || null;
+    const origThumb = primaryAug?.origThumb || primaryTracked?.thumbnail || null;
+    const variant0Thumb = primaryAug?.variants?.[0]?.thumbnail || origThumb;
+    const sampleTitle = primaryAug?.title
+      || (primaryTracked ? (primaryTracked.display_name || planetLabel(primaryTracked.true_label, summary)) : "planet");
+
+    // Pick matching prediction from latest epoch for Step 5 if available
+    const latestEp = latestEpochForRun(currentRun);
+    let step5Pred = null;
+    if (latestEp && Array.isArray(latestEp.sample_predictions) && latestEp.sample_predictions.length) {
+      if (primaryAug?.label) {
+        const matchSample = tracked.find((s) => s.true_label === primaryAug.label);
+        if (matchSample) {
+          step5Pred = latestEp.sample_predictions.find((p) => p.sample_id === matchSample.sample_id) || null;
+        }
+      }
+      if (!step5Pred) {
+        step5Pred = latestEp.sample_predictions[0] || null;
+      }
+    }
+
+    const stepDefs = [
+      {
+        heading: "1. Original",
+        buildFrame: () => buildHowStepImageFrame(origThumb, `Original student drawing of ${sampleTitle}`),
+        desc: "A student's planet drawing is scanned from paper.",
+      },
+      {
+        heading: "2. Orientation fixed",
+        buildFrame: () => buildHowStepImageFrame(origThumb, `Orientation-fixed drawing of ${sampleTitle}`),
+        desc: "Sideways photos are rotated upright and converted to consistent colors.",
+      },
+      {
+        heading: "3. Resized to 224x224",
+        buildFrame: () => buildHowStepImageFrame(
+          origThumb,
+          `Drawing of ${sampleTitle} resized to 224 by 224 pixels`,
+          "how-step-frame-grid"
+        ),
+        desc: "Every drawing is fitted into the same 224 by 224 square.",
+      },
+      {
+        heading: "4. Practice variation",
+        buildFrame: () => buildHowStepImageFrame(
+          variant0Thumb,
+          `Practice variation of ${sampleTitle}`
+        ),
+        desc: "During training, the AI practices on gently tilted and zoomed copies.",
+      },
+      {
+        heading: "5. Prediction",
+        buildFrame: () => {
+          const top3 = Array.isArray(step5Pred?.top3) ? step5Pred.top3.slice(0, 3) : [];
+          if (!top3.length) {
+            return buildHowStepImageFrame(origThumb, `Prediction step for ${sampleTitle}`, "how-step-frame-pred");
+          }
+          const frame = document.createElement("div");
+          frame.className = "how-step-frame how-step-frame-pred";
+          const ul = document.createElement("ul");
+          ul.className = "how-pred-list";
+          for (const item of top3) {
+            const li = document.createElement("li");
+            li.className = "conf-row";
+            const lbl = document.createElement("span");
+            lbl.className = "conf-label";
+            lbl.textContent = planetLabel(item.label, summary);
+            const bar = document.createElement("progress");
+            bar.className = "conf-progress";
+            bar.max = 100;
+            bar.value = Math.round((item.confidence || 0) * 100);
+            const pctSpan = document.createElement("span");
+            pctSpan.className = "conf-pct";
+            pctSpan.textContent = formatCleanPct(item.confidence);
+            li.append(lbl, bar, pctSpan);
+            ul.append(li);
+          }
+          frame.append(ul);
+          return frame;
+        },
+        desc: "The AI scores every planet and picks its highest-confidence guess.",
+      },
+    ];
+
+    const strip = el("preprocessing-strip");
+    if (strip) {
+      strip.replaceChildren(...stepDefs.map((step) => {
+        const li = document.createElement("li");
+        li.className = "how-step well";
+
+        const heading = document.createElement("h3");
+        heading.className = "how-step-heading";
+        heading.textContent = step.heading;
+
+        const frame = step.buildFrame();
+
+        const desc = document.createElement("p");
+        desc.className = "how-step-desc";
+        desc.textContent = step.desc;
+
+        li.append(heading, frame, desc);
+        return li;
+      }));
+    }
+
+    // Practice variations section: show ONE drawing's unique variations ONCE without repeated captions
+    const augSection = el("how-aug-section");
+    const augEmpty = el("aug-empty");
+    const showcase = el("augmentation-showcase");
+    if (!showcase) return;
+
+    if (!primaryAug || !primaryAug.variants.length) {
+      if (augSection) augSection.hidden = false;
+      if (augEmpty) {
+        augEmpty.hidden = false;
+        augEmpty.textContent = connected
+          ? "No additional practice variations are available for this dataset."
+          : "Connect to view practice variations from your dataset.";
+      }
+      showcase.hidden = true;
+      showcase.replaceChildren();
+      return;
+    }
+
+    // Deduplicate captions so no variation caption is ever repeated
+    const seenCaptions = new Set();
+    const uniqueVariants = primaryAug.variants.filter((v) => {
+      const key = String(v.caption || "").trim().toLowerCase();
+      if (!key || seenCaptions.has(key)) return false;
+      seenCaptions.add(key);
+      return true;
+    });
+
+    if (augEmpty) augEmpty.hidden = true;
+    showcase.hidden = false;
+
+    const row = document.createElement("article");
+    row.className = "aug-row well";
+
+    const heading = document.createElement("div");
+    heading.className = "aug-row-title";
+    heading.textContent = `${primaryAug.title} · Practice variations`;
+
+    const frames = document.createElement("div");
+    frames.className = "aug-frames";
+
+    for (const variant of uniqueVariants) {
+      const item = document.createElement("div");
+      item.className = "aug-frame-item";
+      const img = document.createElement("img");
+      img.alt = `${primaryAug.title}: ${variant.caption}`;
+      const src = thumbSrc(variant.thumbnail);
+      if (src) img.src = src;
+      const cap = document.createElement("span");
+      cap.className = "aug-caption";
+      cap.textContent = variant.caption;
+      item.append(img, cap);
+      frames.append(item);
+    }
+
+    row.append(heading, frames);
+    showcase.replaceChildren(row);
+  }
+
   function drawLineChart(canvas, config) {
+    if (!canvas) return;
     const { ctx, width, height } = prepareCanvas(canvas, 250);
     const bg = tokenColor("--solaria-chart-bg", "#EEF1F8");
     const gridColor = tokenColor("--solaria-chart-grid", "#B7BECE");
@@ -541,14 +1676,14 @@
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, width, height);
 
-    const pad = { left: 46, right: 16, top: 18, bottom: 32 };
+    const pad = { left: 48, right: 16, top: 18, bottom: 32 };
     const plotW = Math.max(40, width - pad.left - pad.right);
     const plotH = Math.max(40, height - pad.top - pad.bottom);
 
     const epochs = config.epochs || [];
     if (!epochs.length) {
       ctx.fillStyle = axisColor;
-      ctx.font = "600 12px system-ui, sans-serif";
+      ctx.font = "600 13px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(config.emptyText || "Waiting for epoch data...", width / 2, height / 2);
       return;
@@ -586,7 +1721,7 @@
     ctx.strokeStyle = gridColor;
     ctx.lineWidth = 1;
     ctx.fillStyle = axisColor;
-    ctx.font = "600 11px system-ui, sans-serif";
+    ctx.font = "600 12px system-ui, sans-serif";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
 
@@ -646,244 +1781,8 @@
           ctx.lineWidth = 1.6;
           ctx.stroke();
         }
-        if (config.activeEpoch && p.ep.epoch === config.activeEpoch && series.highlightBest) {
-          ctx.strokeStyle = axisColor;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
-          ctx.stroke();
-        }
       }
     }
-  }
-
-  function renderClassroomAccuracyChart() {
-    const run = currentRun;
-    const epochs = Array.isArray(run?.epochs) ? run.epochs : [];
-    const valColor = tokenColor("--solaria-chart-val", "#0A593B");
-    drawLineChart(el("classroom-acc-canvas"), {
-      epochs,
-      totalEpochs: run?.config?.epochs || epochs.length,
-      warmupEpochs: run?.config?.warmup_epochs || 0,
-      minY: 0,
-      maxY: 1,
-      yFormat: (v) => `${Math.round(v * 100)}%`,
-      activeEpoch: scrubEpoch,
-      emptyText: "Validation accuracy appears after epoch 1 completes.",
-      series: [{ color: valColor, getValue: (ep) => ep.val_accuracy, highlightBest: true }],
-    });
-
-    if (!epochs.length) {
-      text("accuracy-best-callout", "Best: —");
-      text("classroom-acc-summary", "Validation accuracy will appear here after the first epoch completes.");
-      return;
-    }
-    const best = (run?.best_epoch != null && epochs.find((ep) => ep.epoch === run.best_epoch))
-      || epochs.reduce((acc, ep) => (ep.val_accuracy >= acc.val_accuracy ? ep : acc), epochs[0]);
-    text("accuracy-best-callout", `Best: ${formatPct(best.val_accuracy)} (Epoch ${best.epoch})`);
-    const latest = epochs[epochs.length - 1];
-    text(
-      "classroom-acc-summary",
-      `Latest epoch ${latest.epoch}: ${formatPct(latest.val_accuracy)} validation accuracy. Best reached ${formatPct(best.val_accuracy)} at epoch ${best.epoch}.`
-    );
-  }
-
-  function renderDatasetBalance() {
-    const summary = currentRun?.dataset_summary || datasetInfo?.dataset_summary;
-    const badge = el("dataset-balance-badge");
-    const totalsEl = el("dataset-split-totals");
-    const listEl = el("dataset-balance-list");
-
-    if (!summary || !Array.isArray(summary.per_class) || !summary.per_class.length) {
-      badge.textContent = "No dataset";
-      badge.className = "badge";
-      text("dataset-balance-note", "Connect to inspect how student drawings are split across Train, Validation, and Test sets.");
-      totalsEl.replaceChildren(
-        document.createTextNode("Train: — · Validation: — · Test: —")
-      );
-      listEl.replaceChildren();
-      const { ctx, width, height } = prepareCanvas(el("dataset-balance-canvas"), 240);
-      ctx.fillStyle = tokenColor("--solaria-chart-bg", "#EEF1F8");
-      ctx.fillRect(0, 0, width, height);
-      ctx.fillStyle = tokenColor("--solaria-chart-axis", "#384056");
-      ctx.font = "600 12px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("Dataset split bars load once connected.", width / 2, height / 2);
-      return;
-    }
-
-    const statusMap = {
-      balanced: { label: "Balanced classes", cls: "badge connected" },
-      mild_imbalance: { label: "Mild imbalance", cls: "badge training-pill is-demo" },
-      severe_imbalance: { label: "Needs more drawings", cls: "badge training-header-badge is-err" },
-    };
-    const badgeInfo = statusMap[summary.balance_status] || { label: summary.balance_status || "Inspected", cls: "badge" };
-    badge.textContent = badgeInfo.label;
-    badge.className = badgeInfo.cls;
-    text("dataset-balance-note", summary.balance_note || `Total drawings: ${summary.total_images ?? 0}`);
-
-    const splits = summary.splits || { train: 0, val: 0, test: 0 };
-    const makeChip = (dotCls, labelText) => {
-      const span = document.createElement("span");
-      span.className = "split-chip";
-      const dot = document.createElement("span");
-      dot.className = `split-dot ${dotCls}`;
-      span.append(dot, document.createTextNode(labelText));
-      return span;
-    };
-    totalsEl.replaceChildren(
-      makeChip("split-dot-train", `Train: ${splits.train ?? 0}`),
-      makeChip("split-dot-val", `Validation: ${splits.val ?? 0}`),
-      makeChip("split-dot-test", `Test: ${splits.test ?? 0}`),
-      document.createTextNode(`Total: ${summary.total_images ?? 0}`)
-    );
-
-    const rows = summary.per_class;
-    listEl.replaceChildren(...rows.map((row) => {
-      const li = document.createElement("li");
-      li.textContent = `${row.display_name || planetLabel(row.label, summary)}: ${row.train} train, ${row.val} val, ${row.test} test (${row.total} total)`;
-      return li;
-    }));
-
-    const rowHeight = 23;
-    const canvasHeight = Math.max(200, rows.length * rowHeight + 16);
-    const { ctx, width, height } = prepareCanvas(el("dataset-balance-canvas"), canvasHeight);
-    const bg = tokenColor("--solaria-chart-bg", "#EEF1F8");
-    const axisColor = tokenColor("--solaria-chart-axis", "#384056");
-    const trainColor = tokenColor("--solaria-split-train", "#136B82");
-    const valColor = tokenColor("--solaria-split-val", "#186E4C");
-    const testColor = tokenColor("--solaria-split-test", "#555E74");
-
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, width, height);
-
-    const labelW = 88;
-    const countW = 68;
-    const barMaxW = Math.max(60, width - labelW - countW - 14);
-    const maxTotal = Math.max(1, ...rows.map((r) => Number(r.total || (r.train + r.val + r.test) || 1)));
-
-    ctx.font = "600 11.5px system-ui, sans-serif";
-    ctx.textBaseline = "middle";
-
-    rows.forEach((row, idx) => {
-      const y = 8 + idx * rowHeight;
-      const barY = y + 4;
-      const barH = 14;
-
-      ctx.fillStyle = axisColor;
-      ctx.textAlign = "left";
-      ctx.fillText(row.display_name || planetLabel(row.label, summary), 6, y + rowHeight / 2);
-
-      let cursorX = labelW;
-      const segments = [
-        { val: Number(row.train || 0), color: trainColor },
-        { val: Number(row.val || 0), color: valColor },
-        { val: Number(row.test || 0), color: testColor },
-      ];
-      for (const seg of segments) {
-        if (seg.val <= 0) continue;
-        const w = Math.max(2, (seg.val / maxTotal) * barMaxW);
-        ctx.fillStyle = seg.color;
-        ctx.fillRect(cursorX, barY, w, barH);
-        cursorX += w;
-      }
-
-      ctx.fillStyle = axisColor;
-      ctx.textAlign = "right";
-      ctx.fillText(`${row.train}/${row.val}/${row.test}`, width - 6, y + rowHeight / 2);
-    });
-  }
-
-  function normalizeAugExamples(examples, summary) {
-    if (!Array.isArray(examples)) return [];
-    return examples.slice(0, 4).map((item) => {
-      const label = item.label || item.class_id || "";
-      const title = item.display_name || planetLabel(label, summary);
-      const origThumb = item.original?.thumbnail || item.original_thumbnail || (item.original?.base64 ? item.original : null);
-      const rawVariants = item.variants || item.augmented || item.copies || item.examples || [];
-      const variants = rawVariants.slice(0, 3).map((v) => ({
-        thumbnail: v.thumbnail || v.image || (v.base64 ? v : null),
-        caption: v.caption || v.description || v.label || "Practice copy",
-      }));
-      return { title, origThumb, variants };
-    });
-  }
-
-  function renderPreprocessingAndAugmentations() {
-    const summary = currentRun?.dataset_summary || datasetInfo?.dataset_summary;
-    const rawSteps = Array.isArray(summary?.preprocessing_steps) && summary.preprocessing_steps.length
-      ? summary.preprocessing_steps
-      : DEFAULT_STEPS;
-
-    el("preprocessing-strip").replaceChildren(...rawSteps.slice(0, 5).map((step, idx) => {
-      const li = document.createElement("li");
-      li.className = "pipeline-step well";
-
-      const num = document.createElement("span");
-      num.className = "step-num";
-      num.textContent = String(idx + 1);
-
-      const title = document.createElement("strong");
-      title.className = "step-title";
-      const desc = document.createElement("span");
-      desc.className = "step-desc";
-
-      if (typeof step === "string") {
-        title.textContent = `Step ${idx + 1}`;
-        desc.textContent = step;
-      } else {
-        title.textContent = step.title || step.name || step.step || `Step ${idx + 1}`;
-        desc.textContent = step.description || step.detail || step.caption || "";
-      }
-
-      li.append(num, title, desc);
-      return li;
-    }));
-
-    const augList = normalizeAugExamples(summary?.augmentation_examples, summary);
-    const showcase = el("augmentation-showcase");
-    if (!augList.length) {
-      el("aug-empty").hidden = false;
-      showcase.hidden = true;
-      showcase.replaceChildren();
-      return;
-    }
-
-    el("aug-empty").hidden = true;
-    showcase.hidden = false;
-    showcase.replaceChildren(...augList.map((group) => {
-      const row = document.createElement("article");
-      row.className = "aug-row well";
-
-      const heading = document.createElement("div");
-      heading.className = "aug-row-title";
-      heading.textContent = group.title;
-
-      const frames = document.createElement("div");
-      frames.className = "aug-frames";
-
-      const makeFrame = (thumb, captionText, isOrig) => {
-        const item = document.createElement("div");
-        item.className = `aug-frame-item${isOrig ? " is-original" : ""}`;
-        const img = document.createElement("img");
-        img.alt = `${group.title}: ${captionText}`;
-        const src = thumbSrc(thumb);
-        if (src) img.src = src;
-        const cap = document.createElement("span");
-        cap.className = "aug-caption";
-        cap.textContent = captionText;
-        item.append(img, cap);
-        return item;
-      };
-
-      frames.append(makeFrame(group.origThumb, "Original drawing", true));
-      for (const variant of group.variants) {
-        frames.append(makeFrame(variant.thumbnail, variant.caption, false));
-      }
-
-      row.append(heading, frames);
-      return row;
-    }));
   }
 
   function renderDeveloperCharts() {
@@ -942,6 +1841,7 @@
   function renderConfusionMatrix(evalData, summary) {
     const table = el("confusion-matrix-table");
     const inspector = el("cm-inspector");
+    if (!table) return;
     const matrix = evalData?.confusion_matrix;
     const classes = evalData?.classes;
 
@@ -983,7 +1883,9 @@
       const predName = planetLabel(classes[cIdx], summary);
       const rowTotal = rowTotals[rIdx] || 0;
       const pct = rowTotal > 0 ? ` (${((count / rowTotal) * 100).toFixed(1)}% of ${trueName} row)` : "";
-      inspector.textContent = `True ${trueName} predicted as ${predName}: ${count} ${count === 1 ? "sample" : "samples"}${pct}`;
+      if (inspector) {
+        inspector.textContent = `True ${trueName} predicted as ${predName}: ${count} ${count === 1 ? "sample" : "samples"}${pct}`;
+      }
     };
 
     matrix.forEach((row, rIdx) => {
@@ -1024,111 +1926,118 @@
 
   function renderDeveloperTablesAndDetails() {
     const run = currentRun;
-    const summary = run?.dataset_summary || datasetInfo?.dataset_summary;
+    const summary = getSummary(run);
     const evalData = run?.latest_evaluation || null;
 
     renderConfusionMatrix(evalData, summary);
 
     const covBody = el("coverage-tbody");
     const covRows = Array.isArray(evalData?.coverage_vs_accuracy) ? evalData.coverage_vs_accuracy : [];
-    if (!covRows.length) {
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = 3;
-      td.className = "empty-cell";
-      td.textContent = "No evaluation data yet.";
-      tr.append(td);
-      covBody.replaceChildren(tr);
-    } else {
-      covBody.replaceChildren(...covRows.map((row) => {
+    if (covBody) {
+      if (!covRows.length) {
         const tr = document.createElement("tr");
-        const c1 = document.createElement("td");
-        c1.textContent = formatPct(row.threshold, 0);
-        const c2 = document.createElement("td");
-        c2.className = "num";
-        c2.textContent = formatPct(row.accepted_fraction, 1);
-        const c3 = document.createElement("td");
-        c3.className = "num";
-        c3.textContent = formatPct(row.accepted_accuracy, 1);
-        tr.append(c1, c2, c3);
-        return tr;
-      }));
+        const td = document.createElement("td");
+        td.colSpan = 3;
+        td.className = "empty-cell";
+        td.textContent = "No evaluation data yet.";
+        tr.append(td);
+        covBody.replaceChildren(tr);
+      } else {
+        covBody.replaceChildren(...covRows.map((row) => {
+          const tr = document.createElement("tr");
+          const c1 = document.createElement("td");
+          c1.textContent = formatPct(row.threshold, 0);
+          const c2 = document.createElement("td");
+          c2.className = "num";
+          c2.textContent = formatPct(row.accepted_fraction, 1);
+          const c3 = document.createElement("td");
+          c3.className = "num";
+          c3.textContent = formatPct(row.accepted_accuracy, 1);
+          tr.append(c1, c2, c3);
+          return tr;
+        }));
+      }
     }
 
     const pcBody = el("per-class-tbody");
     const pcRows = Array.isArray(evalData?.per_class) ? evalData.per_class : [];
-    if (!pcRows.length) {
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = 6;
-      td.className = "empty-cell";
-      td.textContent = "Per-class metrics appear once validation metrics are available.";
-      tr.append(td);
-      pcBody.replaceChildren(tr);
-    } else {
-      pcBody.replaceChildren(...pcRows.map((row) => {
+    if (pcBody) {
+      if (!pcRows.length) {
         const tr = document.createElement("tr");
-        const cells = [
-          { text: row.display_name || planetLabel(row.label, summary), num: false },
-          { text: String(row.support ?? 0), num: true },
-          { text: formatPct(row.accuracy), num: true },
-          { text: formatPct(row.precision), num: true },
-          { text: formatPct(row.recall), num: true },
-          { text: formatPct(row.f1), num: true },
-        ];
-        for (const c of cells) {
-          const td = document.createElement("td");
-          if (c.num) td.className = "num";
-          td.textContent = c.text;
-          tr.append(td);
-        }
-        return tr;
-      }));
+        const td = document.createElement("td");
+        td.colSpan = 6;
+        td.className = "empty-cell";
+        td.textContent = "Per-class metrics appear once validation metrics are available.";
+        tr.append(td);
+        pcBody.replaceChildren(tr);
+      } else {
+        pcBody.replaceChildren(...pcRows.map((row) => {
+          const tr = document.createElement("tr");
+          const cells = [
+            { text: row.display_name || planetLabel(row.label, summary), num: false },
+            { text: String(row.support ?? 0), num: true },
+            { text: formatPct(row.accuracy), num: true },
+            { text: formatPct(row.precision), num: true },
+            { text: formatPct(row.recall), num: true },
+            { text: formatPct(row.f1), num: true },
+          ];
+          for (const c of cells) {
+            const td = document.createElement("td");
+            if (c.num) td.className = "num";
+            td.textContent = c.text;
+            tr.append(td);
+          }
+          return tr;
+        }));
+      }
     }
 
     const mistakes = Array.isArray(evalData?.misclassified_samples) ? evalData.misclassified_samples : [];
     text("misclassified-count", `${mistakes.length} ${mistakes.length === 1 ? "mistake" : "mistakes"}`);
     const misGrid = el("misclassified-grid");
-    if (!mistakes.length) {
-      el("misclassified-empty").hidden = false;
-      misGrid.hidden = true;
-      misGrid.replaceChildren();
-    } else {
-      el("misclassified-empty").hidden = true;
-      misGrid.hidden = false;
-      misGrid.replaceChildren(...mistakes.slice(0, 12).map((item) => {
-        const card = document.createElement("article");
-        card.className = "misclassified-card";
+    const misEmpty = el("misclassified-empty");
+    if (misGrid && misEmpty) {
+      if (!mistakes.length) {
+        misEmpty.hidden = false;
+        misGrid.hidden = true;
+        misGrid.replaceChildren();
+      } else {
+        misEmpty.hidden = true;
+        misGrid.hidden = false;
+        misGrid.replaceChildren(...mistakes.slice(0, 12).map((item) => {
+          const card = document.createElement("article");
+          card.className = "misclassified-card";
 
-        const frame = document.createElement("div");
-        frame.className = "sample-thumb-frame";
-        const img = document.createElement("img");
-        img.alt = `Misclassified ${planetLabel(item.true_label, summary)}`;
-        const src = thumbSrc(item.thumbnail);
-        if (src) img.src = src;
-        frame.append(img);
+          const frame = document.createElement("div");
+          frame.className = "sample-thumb-frame";
+          const img = document.createElement("img");
+          img.alt = `Misclassified ${planetLabel(item.true_label, summary)}`;
+          const src = thumbSrc(item.thumbnail);
+          if (src) img.src = src;
+          frame.append(img);
 
-        const info = document.createElement("div");
-        info.className = "misclassified-info";
-        const trueLine = document.createElement("strong");
-        trueLine.textContent = `True: ${planetLabel(item.true_label, summary)}`;
-        const predLine = document.createElement("span");
-        predLine.textContent = `Predicted: ${planetLabel(item.predicted_label, summary)} (${formatPct(item.confidence)})`;
-        info.append(trueLine, predLine);
+          const info = document.createElement("div");
+          info.className = "misclassified-info";
+          const trueLine = document.createElement("strong");
+          trueLine.textContent = `True: ${planetLabel(item.true_label, summary)}`;
+          const predLine = document.createElement("span");
+          predLine.textContent = `Predicted: ${planetLabel(item.predicted_label, summary)} (${formatPct(item.confidence)})`;
+          info.append(trueLine, predLine);
 
-        if (Array.isArray(item.top3) && item.top3.length) {
-          const ul = document.createElement("ul");
-          ul.className = "misclassified-top3";
-          for (const t of item.top3.slice(0, 3)) {
-            const li = document.createElement("li");
-            li.textContent = `${planetLabel(t.label, summary)}: ${formatPct(t.confidence, 0)}`;
-            ul.append(li);
+          if (Array.isArray(item.top3) && item.top3.length) {
+            const ul = document.createElement("ul");
+            ul.className = "misclassified-top3";
+            for (const t of item.top3.slice(0, 3)) {
+              const li = document.createElement("li");
+              li.textContent = `${planetLabel(t.label, summary)}: ${formatPct(t.confidence, 0)}`;
+              ul.append(li);
+            }
+            info.append(ul);
           }
-          info.append(ul);
-        }
-        card.append(frame, info);
-        return card;
-      }));
+          card.append(frame, info);
+          return card;
+        }));
+      }
     }
 
     const env = run?.environment || {};
@@ -1150,25 +2059,28 @@
     const warnings = Array.isArray(env.dataset_warnings) && env.dataset_warnings.length
       ? env.dataset_warnings
       : (Array.isArray(datasetInfo?.dataset_summary?.warnings) ? datasetInfo.dataset_summary.warnings : []);
-    if (!warnings.length) {
-      const li = document.createElement("li");
-      li.textContent = "No dataset warnings.";
-      el("dev-warnings-list").replaceChildren(li);
-    } else {
-      el("dev-warnings-list").replaceChildren(...warnings.map((w) => {
+    const warnList = el("dev-warnings-list");
+    if (warnList) {
+      if (!warnings.length) {
         const li = document.createElement("li");
-        li.textContent = String(w);
-        return li;
-      }));
+        li.textContent = "No dataset warnings.";
+        warnList.replaceChildren(li);
+      } else {
+        warnList.replaceChildren(...warnings.map((w) => {
+          const li = document.createElement("li");
+          li.textContent = String(w);
+          return li;
+        }));
+      }
     }
   }
 
   function renderAll() {
-    updateHeaderBadges();
     updateControls();
     renderRunSelector();
-    renderPhaseStepper();
-    renderTrackedGallery();
+    renderVerdictCard();
+    renderStage();
+    renderEpochGrid();
     renderClassroomAccuracyChart();
     renderDatasetBalance();
     renderPreprocessingAndAugmentations();
@@ -1179,11 +2091,9 @@
   function scheduleChartRedraw() {
     if (activeTab !== "training") return;
     requestAnimationFrame(() => {
-      if (audience === "classroom") {
-        renderClassroomAccuracyChart();
-        renderDatasetBalance();
-      } else {
+      if (audience === "developer") {
         renderDeveloperCharts();
+        renderDeveloperDatasetCanvas();
       }
     });
   }
@@ -1191,10 +2101,14 @@
   function setAudience(mode) {
     audience = mode === "developer" ? "developer" : "classroom";
     const isDev = audience === "developer";
-    el("view-classroom").setAttribute("aria-pressed", String(!isDev));
-    el("view-developer").setAttribute("aria-pressed", String(isDev));
-    el("panel-classroom").hidden = isDev;
-    el("panel-developer").hidden = !isDev;
+    const classroomBtn = el("view-classroom");
+    const devBtn = el("view-developer");
+    const classroomPanel = el("panel-classroom");
+    const devPanel = el("panel-developer");
+    if (classroomBtn) classroomBtn.setAttribute("aria-pressed", String(!isDev));
+    if (devBtn) devBtn.setAttribute("aria-pressed", String(isDev));
+    if (classroomPanel) classroomPanel.hidden = isDev;
+    if (devPanel) devPanel.hidden = !isDev;
     scheduleChartRedraw();
   }
 
@@ -1217,33 +2131,57 @@
     ]);
     if (!connected || capturedGen !== sessionGen) return;
 
+    let anySuccess = false;
+    let firstError = "";
+
     if (dsRes.status === "fulfilled") {
+      anySuccess = true;
       datasetInfo = dsRes.value;
       applyDatasetDefaults();
+    } else if (dsRes.reason) {
+      firstError = dsRes.reason.message || "Could not load training dataset.";
     }
+
     if (runsRes.status === "fulfilled") {
+      anySuccess = true;
       runsList = Array.isArray(runsRes.value.runs) ? runsRes.value.runs : [];
       const activeId = runsRes.value.active_run_id;
       if (activeId) {
         selectedRunId = activeId;
         followLive = true;
-        el("scrubber-follow").checked = true;
+        const followCb = el("scrubber-follow");
+        if (followCb) followCb.checked = true;
       } else if (!selectedRunId && runsList.length) {
         selectedRunId = runsList[0].run_id;
       }
+    } else if (!firstError && runsRes.reason) {
+      firstError = runsRes.reason.message || "Could not load training runs.";
     }
+
     if (statusRes.status === "fulfilled") {
+      anySuccess = true;
       statusInfo = statusRes.value;
       if (statusInfo.run_id && statusInfo.state === "running") {
         selectedRunId = statusInfo.run_id;
       }
+    } else if (!firstError && statusRes.reason) {
+      firstError = statusRes.reason.message || "Could not load training status.";
     }
+
+    lastApiError = anySuccess ? "" : (firstError || "Could not reach training endpoints.");
+
     if (selectedRunId) {
       try {
         await fetchRunDetail(selectedRunId, capturedGen);
+        if (currentRun?.epochs?.length) {
+          scrubEpoch = currentRun.epochs.length;
+        }
       } catch (_err) {
         // Keep partial dataset/status view if single run fetch fails
       }
+    }
+    if (statusInfo && statusInfo.state === "running") {
+      setSettingsOpen(false);
     }
     renderAll();
     schedulePoll();
@@ -1254,6 +2192,7 @@
     try {
       const nextStatus = await bridge.request("/v1/training/status");
       if (!connected || capturedGen !== sessionGen) return;
+      lastApiError = "";
       const prevState = statusInfo ? statusInfo.state : null;
       const prevEpoch = statusInfo ? statusInfo.epoch : null;
       const prevRunId = statusInfo ? statusInfo.run_id : null;
@@ -1292,153 +2231,255 @@
     }
   }
 
-  el("view-classroom").addEventListener("click", () => setAudience("classroom"));
-  el("view-developer").addEventListener("click", () => setAudience("developer"));
+  // Event wiring
+  const viewClassroomBtn = el("view-classroom");
+  if (viewClassroomBtn) viewClassroomBtn.addEventListener("click", () => setAudience("classroom"));
+  const viewDeveloperBtn = el("view-developer");
+  if (viewDeveloperBtn) viewDeveloperBtn.addEventListener("click", () => setAudience("developer"));
 
-  el("train-refresh").addEventListener("click", async () => {
-    if (!connected || !bridge) return;
-    const capturedGen = sessionGen;
-    try {
-      await loadInitial(capturedGen);
-    } catch (error) {
-      bridge.notify(error.message || "Failed to refresh training state.", "error");
-    }
-  });
-
-  el("train-run-select").addEventListener("change", async () => {
-    const nextId = el("train-run-select").value;
-    if (!nextId || !connected || !bridge) return;
-    selectedRunId = nextId;
-    const isLive = Boolean(statusInfo && statusInfo.state === "running" && statusInfo.run_id === nextId);
-    followLive = isLive;
-    el("scrubber-follow").checked = isLive;
-    stopPlayback();
-    const capturedGen = sessionGen;
-    try {
-      await fetchRunDetail(nextId, capturedGen);
-      scrubEpoch = currentRun?.epochs?.length || 1;
-      renderAll();
-    } catch (error) {
-      bridge.notify(error.message || "Could not load selected training run.", "error");
-    }
-  });
-
-  el("train-start-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!connected || !bridge || startingOrStopping) return;
-    const epochs = Math.max(1, Math.min(30, parseInt(el("train-epochs").value, 10) || 10));
-    const warmup = Math.max(0, Math.min(epochs, parseInt(el("train-warmup").value, 10) || 0));
-    const batchSize = Math.max(2, Math.min(64, parseInt(el("train-batch-size").value, 10) || 16));
-    const seed = parseInt(el("train-seed").value, 10);
-    const payload = {
-      mode: el("train-mode").value === "real" ? "real" : "demo",
-      epochs,
-      warmup_epochs: warmup,
-      batch_size: batchSize,
-      backbone: el("train-backbone").value || "mobilenet_v3_small",
-      seed: Number.isFinite(seed) ? seed : 42,
-    };
-
-    startingOrStopping = true;
-    updateControls();
-    const capturedGen = sessionGen;
-    try {
-      const result = await bridge.request("/v1/training/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!connected || capturedGen !== sessionGen) return;
-      if (result.status) statusInfo = result.status;
-      if (result.run) {
-        currentRun = result.run;
-        selectedRunId = result.run.run_id;
+  const btnNewRun = el("btn-new-run");
+  if (btnNewRun) {
+    btnNewRun.addEventListener("click", () => {
+      if (!connected) {
+        if (window.SolariaDashboard && typeof window.SolariaDashboard.openConnectionPopover === "function") {
+          window.SolariaDashboard.openConnectionPopover();
+        }
+        return;
       }
-      followLive = true;
-      el("scrubber-follow").checked = true;
+      setSettingsOpen(true);
+      const modeInput = el("train-mode");
+      if (modeInput && !modeInput.disabled) {
+        modeInput.focus();
+      } else {
+        const closeBtn = el("btn-close-settings");
+        if (closeBtn) closeBtn.focus();
+      }
+    });
+  }
+
+  const btnToggleSettings = el("btn-toggle-settings");
+  if (btnToggleSettings) {
+    btnToggleSettings.addEventListener("click", () => {
+      if (!connected) return;
+      setSettingsOpen(!settingsOpen);
+    });
+  }
+
+  const btnCloseSettings = el("btn-close-settings");
+  if (btnCloseSettings) {
+    btnCloseSettings.addEventListener("click", () => {
+      setSettingsOpen(false);
+      const toggleBtn = el("btn-toggle-settings");
+      if (toggleBtn && !toggleBtn.disabled) toggleBtn.focus();
+    });
+  }
+
+  const settingsPanelEl = el("train-settings-panel");
+  if (settingsPanelEl) {
+    settingsPanelEl.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && settingsOpen) {
+        event.preventDefault();
+        setSettingsOpen(false);
+        const toggleBtn = el("btn-toggle-settings");
+        if (toggleBtn && !toggleBtn.disabled) toggleBtn.focus();
+      }
+    });
+  }
+
+  const refreshBtn = el("train-refresh");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", async () => {
+      if (!connected || !bridge) return;
+      const capturedGen = sessionGen;
+      try {
+        await loadInitial(capturedGen);
+      } catch (error) {
+        lastApiError = error.message || "Failed to refresh training state.";
+        renderVerdictCard();
+        bridge.notify(lastApiError, "error");
+      }
+    });
+  }
+
+  const runSelectEl = el("train-run-select");
+  if (runSelectEl) {
+    runSelectEl.addEventListener("change", async () => {
+      const nextId = runSelectEl.value;
+      if (!nextId || !connected || !bridge) return;
+      selectedRunId = nextId;
+      lastApiError = "";
+      const isLive = Boolean(statusInfo && statusInfo.state === "running" && statusInfo.run_id === nextId);
+      followLive = isLive;
+      const followCb = el("scrubber-follow");
+      if (followCb) followCb.checked = isLive;
       stopPlayback();
-      const runsRes = await bridge.request("/v1/training/runs");
-      if (connected && capturedGen === sessionGen) {
-        runsList = Array.isArray(runsRes.runs) ? runsRes.runs : [];
+      const capturedGen = sessionGen;
+      try {
+        await fetchRunDetail(nextId, capturedGen);
+        scrubEpoch = currentRun?.epochs?.length || 1;
+        selectedSampleId = "";
+        renderAll();
+      } catch (error) {
+        bridge.notify(error.message || "Could not load selected training run.", "error");
+      }
+    });
+  }
+
+  const startForm = el("train-start-form");
+  if (startForm) {
+    startForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!connected || !bridge || startingOrStopping) return;
+      const epochs = Math.max(1, Math.min(30, parseInt(el("train-epochs").value, 10) || 10));
+      const warmup = Math.max(0, Math.min(epochs, parseInt(el("train-warmup").value, 10) || 0));
+      const batchSize = Math.max(2, Math.min(64, parseInt(el("train-batch-size").value, 10) || 16));
+      const seed = parseInt(el("train-seed").value, 10);
+      const payload = {
+        mode: el("train-mode").value === "real" ? "real" : "demo",
+        epochs,
+        warmup_epochs: warmup,
+        batch_size: batchSize,
+        backbone: el("train-backbone").value || "mobilenet_v3_small",
+        seed: Number.isFinite(seed) ? seed : 42,
+      };
+
+      startingOrStopping = true;
+      updateControls();
+      const capturedGen = sessionGen;
+      try {
+        const result = await bridge.request("/v1/training/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!connected || capturedGen !== sessionGen) return;
+        lastApiError = "";
+        if (result.status) statusInfo = result.status;
+        if (result.run) {
+          currentRun = result.run;
+          selectedRunId = result.run.run_id;
+          selectedSampleId = "";
+        }
+        followLive = true;
+        const followCb = el("scrubber-follow");
+        if (followCb) followCb.checked = true;
+        stopPlayback();
+        setSettingsOpen(false);
+        const runsRes = await bridge.request("/v1/training/runs");
+        if (connected && capturedGen === sessionGen) {
+          runsList = Array.isArray(runsRes.runs) ? runsRes.runs : [];
+          renderAll();
+          schedulePoll();
+          bridge.notify(`Started ${payload.mode === "real" ? "Real PyTorch" : "Classroom Demo"} training.`, "success");
+        }
+      } catch (error) {
+        lastApiError = error.message || "Could not start training.";
+        renderVerdictCard();
+        bridge.notify(lastApiError, "error");
+      } finally {
+        startingOrStopping = false;
+        updateControls();
+      }
+    });
+  }
+
+  const stopBtn = el("train-stop-btn");
+  if (stopBtn) {
+    stopBtn.addEventListener("click", async () => {
+      if (!connected || !bridge || startingOrStopping) return;
+      startingOrStopping = true;
+      updateControls();
+      const capturedGen = sessionGen;
+      try {
+        const result = await bridge.request("/v1/training/cancel", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (!connected || capturedGen !== sessionGen) return;
+        lastApiError = "";
+        if (result.status) statusInfo = result.status;
+        if (selectedRunId) await fetchRunDetail(selectedRunId, capturedGen);
         renderAll();
         schedulePoll();
-        bridge.notify(`Started ${payload.mode === "real" ? "Real PyTorch" : "Classroom Demo"} training.`, "success");
+        bridge.notify("Training stop requested.", "warning");
+      } catch (error) {
+        lastApiError = error.message || "Could not stop training.";
+        renderVerdictCard();
+        bridge.notify(lastApiError, "error");
+      } finally {
+        startingOrStopping = false;
+        updateControls();
       }
-    } catch (error) {
-      bridge.notify(error.message || "Could not start training.", "error");
-    } finally {
-      startingOrStopping = false;
-      updateControls();
-    }
-  });
+    });
+  }
 
-  el("train-stop-btn").addEventListener("click", async () => {
-    if (!connected || !bridge || startingOrStopping) return;
-    startingOrStopping = true;
-    updateControls();
-    const capturedGen = sessionGen;
-    try {
-      const result = await bridge.request("/v1/training/cancel", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      if (!connected || capturedGen !== sessionGen) return;
-      if (result.status) statusInfo = result.status;
-      if (selectedRunId) await fetchRunDetail(selectedRunId, capturedGen);
-      renderAll();
-      schedulePoll();
-      bridge.notify("Training stop requested.", "warning");
-    } catch (error) {
-      bridge.notify(error.message || "Could not stop training.", "error");
-    } finally {
-      startingOrStopping = false;
-      updateControls();
-    }
-  });
-
-  el("epoch-scrubber").addEventListener("input", () => {
-    stopPlayback();
-    followLive = false;
-    el("scrubber-follow").checked = false;
-    scrubEpoch = parseInt(el("epoch-scrubber").value, 10) || 1;
-    renderTrackedGallery();
-    renderClassroomAccuracyChart();
-  });
-
-  el("scrubber-follow").addEventListener("change", () => {
-    followLive = el("scrubber-follow").checked;
-    if (followLive) {
+  const scrubberEl = el("epoch-scrubber");
+  if (scrubberEl) {
+    scrubberEl.addEventListener("input", () => {
       stopPlayback();
-      renderTrackedGallery();
+      followLive = false;
+      const followCb = el("scrubber-follow");
+      if (followCb) followCb.checked = false;
+      scrubEpoch = parseInt(scrubberEl.value, 10) || 1;
+      renderStage();
+      renderEpochGrid();
       renderClassroomAccuracyChart();
-    }
-  });
+    });
+  }
 
-  el("scrubber-play").addEventListener("click", () => {
-    const epochs = currentRun?.epochs || [];
-    if (epochs.length < 2) return;
-    if (playTimer) {
-      stopPlayback();
-      return;
-    }
-    followLive = false;
-    el("scrubber-follow").checked = false;
-    if (scrubEpoch >= epochs.length) scrubEpoch = 1;
-    text("scrubber-play", "Pause");
-    renderTrackedGallery();
-    renderClassroomAccuracyChart();
-    playTimer = setInterval(() => {
-      const total = currentRun?.epochs?.length || 0;
-      if (total < 2) {
+  const followEl = el("scrubber-follow");
+  if (followEl) {
+    followEl.addEventListener("change", () => {
+      followLive = followEl.checked;
+      if (followLive) {
+        stopPlayback();
+        renderStage();
+        renderEpochGrid();
+        renderClassroomAccuracyChart();
+      }
+    });
+  }
+
+  const playEl = el("scrubber-play");
+  if (playEl) {
+    playEl.addEventListener("click", () => {
+      const epochs = currentRun?.epochs || [];
+      if (epochs.length < 2) return;
+      if (playTimer) {
         stopPlayback();
         return;
       }
-      scrubEpoch = scrubEpoch >= total ? 1 : scrubEpoch + 1;
-      renderTrackedGallery();
+      followLive = false;
+      const followCb = el("scrubber-follow");
+      if (followCb) followCb.checked = false;
+
+      if (prefersReducedMotion()) {
+        scrubEpoch = scrubEpoch >= epochs.length ? 1 : scrubEpoch + 1;
+        renderStage();
+        renderEpochGrid();
+        renderClassroomAccuracyChart();
+        return;
+      }
+
+      if (scrubEpoch >= epochs.length) scrubEpoch = 1;
+      renderStage();
+      renderEpochGrid();
       renderClassroomAccuracyChart();
-    }, 750);
-  });
+      playTimer = setInterval(() => {
+        const total = currentRun?.epochs?.length || 0;
+        if (total < 2 || prefersReducedMotion()) {
+          stopPlayback();
+          return;
+        }
+        scrubEpoch = scrubEpoch >= total ? 1 : scrubEpoch + 1;
+        renderStage();
+        renderEpochGrid();
+        renderClassroomAccuracyChart();
+      }, 750);
+      updatePlayButtonLabel();
+    });
+  }
 
   window.addEventListener("resize", scheduleChartRedraw);
 
@@ -1455,8 +2496,13 @@
       statusInfo = null;
       selectedRunId = "";
       currentRun = null;
+      lastApiError = "";
+      selectedSampleId = "";
+      scrubEpoch = 1;
       followLive = true;
-      el("scrubber-follow").checked = true;
+      setSettingsOpen(false);
+      const followCb = el("scrubber-follow");
+      if (followCb) followCb.checked = true;
       renderAll();
       loadInitial(sessionGen);
     },
@@ -1472,18 +2518,32 @@
       statusInfo = null;
       selectedRunId = "";
       currentRun = null;
+      lastApiError = "";
+      selectedSampleId = "";
       scrubEpoch = 1;
       followLive = true;
-      el("scrubber-follow").checked = true;
+      setSettingsOpen(false);
+      const followCb = el("scrubber-follow");
+      if (followCb) followCb.checked = true;
       renderAll();
     },
     onTabChange(tabName) {
-      activeTab = tabName === "training" ? "training" : "scans";
+      if (tabName === "training" || tabName === "how") {
+        activeTab = tabName;
+      } else {
+        activeTab = "scans";
+      }
       if (activeTab === "training") {
         scheduleChartRedraw();
         if (connected) {
           if (!datasetInfo) loadInitial(sessionGen);
           else pollTick(sessionGen);
+        }
+      } else if (activeTab === "how") {
+        if (connected && !datasetInfo) {
+          loadInitial(sessionGen);
+        } else {
+          renderPreprocessingAndAugmentations();
         }
       }
     },
