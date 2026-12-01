@@ -208,3 +208,29 @@ def test_mobilenet_onnx_classifier_preserves_permuted_class_order(tmp_path: Path
     probs = classifier.probabilities(Image.new("RGB", (224, 224), (20, 40, 60)))
     assert probs.shape == (len(permuted),)
     assert abs(float(probs.sum()) - 1.0) < 1e-6
+
+
+def test_export_and_parity_resolve_runs_directory_and_create_output_dir(tmp_path: Path) -> None:
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    import torch.optim
+
+    runs_dir = tmp_path / "runs"
+    run_dir = runs_dir / "20261202T020000Z_abc123"
+    run_dir.mkdir(parents=True)
+    classes = list(CLASS_IDS)
+    config = TrainConfig(
+        data_dir=str(tmp_path),
+        output_dir=str(run_dir),
+        backbone="mobilenet_v3_small",
+    )
+    model = create_backbone("mobilenet_v3_small", len(classes), pretrained=False)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    save_checkpoint(run_dir / "best.pt", model, optimizer, 0, classes, config)
+
+    exported = runs_dir / "classroom" / "model.onnx"
+    export_onnx(runs_dir, exported)
+
+    assert exported.is_file()
+    assert Path(f"{exported}.metadata.json").is_file()
+    assert check_onnx_parity(runs_dir, exported) <= 1e-4

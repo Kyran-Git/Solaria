@@ -40,6 +40,7 @@ This workspace contains two companion projects that work together:
 | Document / Folder | Purpose |
 |---|---|
 | [`SolariaAI/TEACHER_GUIDE.md`](SolariaAI/TEACHER_GUIDE.md) | Teacher setup, running `SolariaAI`, Teacher Console workflows, and classroom operations. |
+| [`SolariaAI/OPTION_A_VS_OPTION_B.md`](SolariaAI/OPTION_A_VS_OPTION_B.md) | Plain-English teacher guide comparing Option A (Practice Mode) and Option B (Real AI Mode), explaining `model.onnx`, metadata, and how `SolariaAI` connects to Minecraft. |
 | [`SolariaAI/STUDENT_GUIDE.md`](SolariaAI/STUDENT_GUIDE.md) | Student guide for drawing, scanning, and in-game exploration. |
 | [`SolariaAI/docs/schemas/`](SolariaAI/docs/schemas/) | JSON schemas for the HTTP API and model contracts, including [`runtime_v1.schema.json`](SolariaAI/docs/schemas/runtime_v1.schema.json) and [`training_v1.schema.json`](SolariaAI/docs/schemas/training_v1.schema.json). |
 | [`SolariaMC/wiki/`](SolariaMC/wiki/) | Oracle Index in-game astronomy wiki pages and internal-structure diagrams ([`_homepage.mdx`](SolariaMC/wiki/_homepage.mdx)). |

@@ -16,10 +16,16 @@ def main() -> None:
     t.add_argument("--backbone", default="mobilenet_v3_small")
     t.add_argument("--seed", type=int, default=42)
     e = sub.add_parser("export")
-    e.add_argument("checkpoint")
+    e.add_argument(
+        "checkpoint",
+        help="Path to best.pt, a run folder, or a runs directory (picks the newest best.pt).",
+    )
     e.add_argument("output")
     p = sub.add_parser("parity")
-    p.add_argument("checkpoint")
+    p.add_argument(
+        "checkpoint",
+        help="Path to best.pt, a run folder, or a runs directory (picks the newest best.pt).",
+    )
     p.add_argument("onnx")
     s = sub.add_parser("serve", help="Run the teacher's authenticated HTTP service")
     mode = s.add_mutually_exclusive_group(required=True)
@@ -72,10 +78,19 @@ def main() -> None:
             )
         )
     elif args.command == "export":
-        from .export import export_onnx
+        from .export import export_onnx, resolve_checkpoint_path
 
-        export_onnx(args.checkpoint, args.output)
+        try:
+            checkpoint = resolve_checkpoint_path(args.checkpoint)
+            export_onnx(checkpoint, args.output)
+        except (FileNotFoundError, ValueError) as exc:
+            parser.error(str(exc))
+        print(f"Exported {checkpoint} -> {args.output}")
     else:
-        from .export import check_onnx_parity
+        from .export import check_onnx_parity, resolve_checkpoint_path
 
-        print(check_onnx_parity(args.checkpoint, args.onnx))
+        try:
+            checkpoint = resolve_checkpoint_path(args.checkpoint)
+            print(check_onnx_parity(checkpoint, args.onnx))
+        except (FileNotFoundError, ValueError) as exc:
+            parser.error(str(exc))
