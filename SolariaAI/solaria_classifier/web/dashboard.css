@@ -1,5 +1,5 @@
-/* Light ceramic Teacher Console styles (Variation A: Master-detail split).
- * Consumes local CSS custom properties from /assets/tokens.css (100% offline). */
+/* Solaria Teacher Console base layout, flat ceramic surfaces, top bar, tabs, and Student Scans.
+ * Consumes local CSS custom properties from tokens.css (strictly offline). */
 
 :root {
   font-family: var(--solaria-font-sans);
@@ -16,15 +16,16 @@ html,
 body {
   margin: 0;
   padding: 0;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 body {
   min-height: 100vh;
-  background:
-    radial-gradient(ellipse at 50% 0%, var(--solaria-backdrop-glow), transparent 56%),
-    var(--solaria-backdrop);
+  background: var(--solaria-backdrop);
   color: var(--solaria-ink);
-  line-height: 1.45;
+  font-size: 16px;
+  line-height: 1.5;
 }
 
 button,
@@ -55,39 +56,54 @@ summary {
   outline-offset: 2px;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .shell {
-  max-width: 1360px;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 16px 24px 22px;
+  padding: 20px 24px 32px;
 }
 
-/* Ceramic silver-slate panel surface */
+/* Flat card surface */
 .card,
-.masthead {
-  background: var(--solaria-panel-bg);
+.masthead,
+.review-pane {
+  background: var(--solaria-card-bg);
   color: var(--solaria-ink);
-  border: 1px solid var(--solaria-panel-outline);
-  border-radius: var(--solaria-radius-panel);
-  box-shadow:
-    inset 2px 2px 0 var(--solaria-bevel-hi),
-    inset -2px -2px 0 var(--solaria-bevel-sh),
-    0 4px 14px rgba(31, 37, 54, 0.10);
+  border: 1px solid var(--solaria-card-border);
+  border-radius: var(--solaria-radius-card);
 }
 
-/* Compact light ceramic masthead */
+.card {
+  padding: var(--solaria-space-card);
+}
+
+/* Compact single-row top bar */
 .masthead {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--solaria-space-md);
-  padding: 12px 18px;
-  margin-bottom: 12px;
+  flex-wrap: wrap;
+  gap: 10px var(--solaria-space-md);
+  padding: 12px 20px;
+  margin-bottom: var(--solaria-space-md);
 }
 
 .masthead-left {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -101,12 +117,13 @@ summary {
 .brand {
   text-decoration: none;
   color: var(--solaria-ink);
-  letter-spacing: 0.14em;
-  font-size: 16px;
+  letter-spacing: 0.08em;
+  font-size: 17px;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-height: 44px;
 }
 
 .brand-sep {
@@ -115,140 +132,214 @@ summary {
 }
 
 .brand-sub {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--solaria-ink-muted);
 }
 
 .masthead-subtitle {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--solaria-ink-muted);
   line-height: 1.4;
 }
 
+.masthead-actions,
 .masthead-badges {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
-.training-header-badge.is-running {
-  background: var(--solaria-phase-active-bg);
-  color: var(--solaria-phase-active-ink);
-  border-color: var(--solaria-phase-active-border);
+.connection-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 8px 14px;
+  border-radius: var(--solaria-radius-btn);
+  border: 1px solid var(--solaria-panel-outline);
+  background: var(--solaria-panel-bg);
+  color: var(--solaria-ink);
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+  box-shadow: none;
 }
 
-.training-header-badge.is-running::before {
+.connection-btn:hover:not(:disabled) {
+  background: var(--solaria-row-hover);
+  border-color: var(--solaria-ink-muted);
+}
+
+.connection-btn.is-connected,
+.connection-btn.connected {
+  background: var(--solaria-card-bg);
+  border-color: var(--solaria-cta-top);
+  color: var(--solaria-ink);
+}
+
+.connection-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--solaria-ink-muted);
+  flex-shrink: 0;
+}
+
+.connection-btn.is-connected .connection-dot,
+.connection-btn.connected .connection-dot {
   background: var(--solaria-dot-info);
 }
 
-.training-header-badge.is-ok {
-  background: var(--solaria-badge-ok-bg);
-  color: var(--solaria-badge-ok-ink);
-  border-color: var(--solaria-badge-ok-border);
-}
-
-.training-header-badge.is-ok::before {
-  background: var(--solaria-dot-ok);
-}
-
-.training-header-badge.is-warn {
-  background: var(--solaria-notice-warn-bg);
-  color: var(--solaria-notice-warn-ink);
-  border-color: var(--solaria-notice-warn-border);
-}
-
-.training-header-badge.is-warn::before {
-  background: var(--solaria-notice-warn-border);
-}
-
-.training-header-badge.is-err {
-  background: var(--solaria-notice-err-bg);
-  color: var(--solaria-notice-err-ink);
-  border-color: var(--solaria-notice-err-border);
-}
-
-.training-header-badge.is-err::before {
-  background: var(--solaria-notice-err-border);
-}
-
-.sr-only {
+/* Connection popover anchored to masthead */
+.connection-popover {
   position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(540px, calc(100vw - 48px));
+  max-width: 100%;
+  z-index: 60;
+  padding: 20px 24px;
+  background: var(--solaria-card-bg);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-card);
+  box-shadow: 0 12px 30px rgba(31, 37, 54, 0.16);
 }
 
-/* Ceramic workspace tab bar */
+.connection-popover-header,
+.connection-popover-head,
+.popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--solaria-card-border);
+}
+
+.connection-popover-header h2,
+.connection-popover-head h2,
+.popover-header h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 750;
+  color: var(--solaria-ink);
+}
+
+.popover-overview {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--solaria-card-border);
+}
+
+.popover-overview h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 750;
+  color: var(--solaria-ink);
+}
+
+.connection-popover .metrics-horizontal {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+  margin-top: 14px;
+}
+
+.connection-popover .metrics-horizontal > div {
+  border-right: 0;
+  padding: 4px 6px;
+}
+
+/* Clean underline workspace tabs */
 .workspace-tabs {
   display: flex;
   align-items: stretch;
   gap: 6px;
-  margin-bottom: var(--solaria-space-md);
-  padding: 5px;
-  background: var(--solaria-panel-bg);
-  border: 1px solid var(--solaria-panel-outline);
-  border-radius: var(--solaria-radius-panel);
-  box-shadow:
-    inset 1px 1px 0 var(--solaria-bevel-hi),
-    inset -1px -1px 0 var(--solaria-bevel-sh);
+  flex-wrap: wrap;
+  margin-bottom: var(--solaria-space-gap);
+  padding: 0;
+  border-bottom: 1px solid var(--solaria-card-border);
 }
 
 .workspace-tab {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px;
-  border: 1px solid var(--solaria-well-sh);
-  border-radius: var(--solaria-radius-control);
-  background: var(--solaria-well-light);
-  color: var(--solaria-ink);
-  font-size: 13px;
-  font-weight: 700;
-  box-shadow:
-    inset 1px 1px 0 var(--solaria-well-rim),
-    inset -1px -1px 0 var(--solaria-well-sh);
-  transition: background 0.12s ease, border-color 0.12s ease;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--solaria-ink-muted);
+  font-size: 15px;
+  font-weight: 600;
+  box-shadow: none;
+  white-space: nowrap;
+  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
 }
 
 .workspace-tab:hover:not([aria-selected="true"]) {
-  background: var(--solaria-row-hover);
-  border-color: var(--solaria-panel-outline);
+  background: var(--solaria-well-rim);
+  color: var(--solaria-ink);
 }
 
 .workspace-tab[aria-selected="true"] {
-  background: linear-gradient(180deg, var(--solaria-cta-top), var(--solaria-cta-bot));
-  color: var(--solaria-cta-ink);
-  border-color: var(--solaria-cta-border);
-  box-shadow:
-    inset 0 1px 0 var(--solaria-cta-hi),
-    inset 0 -2px 0 var(--solaria-cta-lip);
+  background: transparent;
+  color: var(--solaria-ink);
+  font-weight: 750;
+  border-bottom-color: var(--solaria-cta-top);
 }
 
 .tab-status-badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
-  border-radius: var(--solaria-radius-control);
-  font-size: 11px;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: var(--solaria-radius-pill);
+  font-size: 13px;
   font-weight: 700;
+  line-height: 1.3;
+  background: var(--solaria-badge-bg);
+  color: var(--solaria-badge-ink);
+  border: 1px solid var(--solaria-badge-border);
+}
+
+.tab-status-badge::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--solaria-ink-muted);
+  flex-shrink: 0;
+}
+
+.tab-status-badge.is-running {
   background: var(--solaria-phase-active-bg);
   color: var(--solaria-phase-active-ink);
-  border: 1px solid var(--solaria-phase-active-border);
+  border-color: var(--solaria-phase-active-border);
+}
+
+.tab-status-badge.is-running::before {
+  background: var(--solaria-cta-top);
 }
 
 .tab-status-badge.is-ok {
-  background: var(--solaria-badge-ok-bg);
-  color: var(--solaria-badge-ok-ink);
-  border-color: var(--solaria-badge-ok-border);
+  background: var(--solaria-notice-ok-bg);
+  color: var(--solaria-notice-ok-ink);
+  border-color: var(--solaria-notice-ok-border);
+}
+
+.tab-status-badge.is-ok::before {
+  background: var(--solaria-dot-ok);
 }
 
 .tab-status-badge.is-warn {
@@ -257,10 +348,18 @@ summary {
   border-color: var(--solaria-notice-warn-border);
 }
 
+.tab-status-badge.is-warn::before {
+  background: var(--solaria-notice-warn-border);
+}
+
 .tab-status-badge.is-err {
   background: var(--solaria-notice-err-bg);
   color: var(--solaria-notice-err-ink);
   border-color: var(--solaria-notice-err-border);
+}
+
+.tab-status-badge.is-err::before {
+  background: var(--solaria-notice-err-border);
 }
 
 /* Status pills */
@@ -270,12 +369,11 @@ summary {
   gap: 7px;
   border: 1px solid var(--solaria-badge-border);
   border-radius: var(--solaria-radius-pill);
-  padding: 5px 11px;
-  font-size: 12px;
+  padding: 4px 12px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--solaria-badge-ink);
   background: var(--solaria-badge-bg);
-  box-shadow: inset 1px 1px 0 var(--solaria-bevel-hi-inner);
   white-space: nowrap;
 }
 
@@ -283,8 +381,8 @@ summary {
   content: "";
   width: 8px;
   height: 8px;
-  border-radius: 2px;
-  background: var(--solaria-dot-info);
+  border-radius: 50%;
+  background: var(--solaria-ink-muted);
   flex-shrink: 0;
 }
 
@@ -298,19 +396,20 @@ summary {
   background: var(--solaria-dot-ok);
 }
 
-/* Light semantic notices */
+/* Semantic notices */
 .notice {
-  padding: 9px 14px;
-  border-radius: var(--solaria-radius-control);
+  padding: 12px 16px;
+  border-radius: var(--solaria-radius-btn);
   border: 1px solid var(--solaria-notice-info-border);
   background: var(--solaria-notice-info-bg);
   color: var(--solaria-notice-info-ink);
-  font-size: 12.5px;
-  font-weight: 650;
-  margin: 0 0 14px;
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 16px;
   display: flex;
   align-items: center;
   gap: 8px;
+  line-height: 1.45;
 }
 
 .notice.success {
@@ -331,47 +430,23 @@ summary {
   color: var(--solaria-notice-err-ink);
 }
 
-/* Horizontal Top Strip (~36% Left / ~64% Right) */
-.top-strip {
-  display: grid;
-  grid-template-columns: minmax(340px, 36fr) minmax(0, 64fr);
-  gap: var(--solaria-space-md);
-  margin-bottom: var(--solaria-space-md);
-  align-items: stretch;
-}
-
-.card {
-  padding: 15px 18px;
-}
-
+/* Section headings & shared text styles */
 .section-heading {
   display: flex;
   align-items: center;
   gap: var(--solaria-space-sm);
-  padding-bottom: 9px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid var(--solaria-divider-top);
-  box-shadow: 0 1px 0 var(--solaria-divider-bot);
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--solaria-card-border);
   flex-wrap: wrap;
 }
 
 .section-heading h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 20px;
   font-weight: 750;
+  line-height: 1.25;
   color: var(--solaria-ink);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.section-heading h2::before {
-  content: "";
-  width: 3px;
-  height: 15px;
-  border-radius: 1px;
-  background: var(--solaria-cyan);
-  flex-shrink: 0;
 }
 
 .heading-right {
@@ -387,7 +462,7 @@ summary {
 }
 
 .small {
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.45;
 }
 
@@ -397,37 +472,35 @@ a {
 
 code {
   font-family: var(--solaria-font-mono);
-  font-size: 11.5px;
-  background: var(--solaria-well-light);
+  font-size: 13px;
+  background: var(--solaria-panel-bg);
   color: var(--solaria-ink-code);
-  padding: 1px 5px;
-  border-radius: 2px;
-  border: 1px solid var(--solaria-bevel-sh-inner);
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--solaria-card-border);
   overflow-wrap: anywhere;
 }
 
-/* Form controls */
+/* Form controls (minimum 44px height) */
 label {
   display: block;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--solaria-ink);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 input,
 select {
   width: 100%;
   min-width: 0;
-  padding: 7px 10px;
+  min-height: 44px;
+  padding: 8px 12px;
   border: 1px solid var(--solaria-panel-outline);
-  border-radius: var(--solaria-radius-control);
-  background: var(--solaria-input-bg);
+  border-radius: var(--solaria-radius-btn);
+  background: var(--solaria-card-bg);
   color: var(--solaria-ink-input);
-  font-size: 12.5px;
-  box-shadow:
-    inset 1px 1px 0 var(--solaria-well-sh),
-    inset -1px -1px 0 var(--solaria-well-rim);
+  font-size: 15px;
 }
 
 input::placeholder {
@@ -437,118 +510,121 @@ input::placeholder {
 .actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
-  margin: 10px 0 8px;
+  margin: 12px 0 8px;
 }
 
 button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
   border: 1px solid var(--solaria-cta-border);
-  border-radius: var(--solaria-radius-control);
-  background: linear-gradient(180deg, var(--solaria-cta-top), var(--solaria-cta-bot));
+  border-radius: var(--solaria-radius-btn);
+  background: var(--solaria-cta-top);
   color: var(--solaria-cta-ink);
-  padding: 7px 14px;
-  font-size: 12.5px;
+  padding: 9px 16px;
+  font-size: 15px;
   font-weight: 700;
-  box-shadow:
-    inset 0 1px 0 var(--solaria-cta-hi),
-    inset 0 -2px 0 var(--solaria-cta-lip);
-  transition: background 0.12s ease;
+  transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 button:hover:not(:disabled) {
-  background: linear-gradient(180deg, var(--solaria-cta-hover-top), var(--solaria-cta-hover-bot));
+  background: var(--solaria-cta-hover-top);
 }
 
 button.secondary {
-  border-color: var(--solaria-btn-border);
-  background: linear-gradient(180deg, var(--solaria-btn-top), var(--solaria-btn-bot));
-  color: var(--solaria-btn-ink);
-  box-shadow:
-    inset 0 1px 0 var(--solaria-btn-hi),
-    inset 0 -2px 0 var(--solaria-btn-lip);
+  border-color: var(--solaria-panel-outline);
+  background: var(--solaria-panel-bg);
+  color: var(--solaria-ink);
 }
 
 button.secondary:hover:not(:disabled) {
-  background: linear-gradient(180deg, var(--solaria-btn-hover-top), var(--solaria-btn-hover-bot));
+  background: var(--solaria-row-hover);
+  border-color: var(--solaria-ink-muted);
 }
 
 button:disabled {
-  background: linear-gradient(180deg, var(--solaria-dis-top), var(--solaria-dis-bot));
+  background: var(--solaria-dis-top);
   color: var(--solaria-dis-ink);
   border-color: var(--solaria-well-sh);
-  box-shadow: inset 0 1px 0 var(--solaria-well-rim);
+  opacity: 0.65;
   cursor: not-allowed;
 }
 
 .text-button {
-  border: 1px solid var(--solaria-well-sh);
-  background: var(--solaria-well-light);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border: 1px solid var(--solaria-card-border);
+  background: var(--solaria-panel-bg);
   color: var(--solaria-ink-link);
-  padding: 4px 10px;
-  font-size: 12px;
+  padding: 8px 14px;
+  font-size: 14px;
   font-weight: 700;
-  border-radius: var(--solaria-radius-control);
-  box-shadow:
-    inset 1px 1px 0 var(--solaria-well-rim),
-    inset -1px -1px 0 var(--solaria-well-sh);
+  border-radius: var(--solaria-radius-btn);
 }
 
 .text-button:hover:not(:disabled) {
   background: var(--solaria-row-hover);
+  border-color: var(--solaria-panel-outline);
 }
 
 .text-button:disabled {
   background: var(--solaria-dis-top);
   color: var(--solaria-dis-ink);
-  box-shadow: none;
+  opacity: 0.65;
 }
 
-/* Recessed wells */
+/* Flat secondary surface wells */
 .well {
-  background: var(--solaria-well-light);
-  border: 1px solid var(--solaria-well-sh);
-  border-radius: var(--solaria-radius-control);
-  box-shadow:
-    inset 1px 1px 0 var(--solaria-well-sh),
-    inset -1px -1px 0 var(--solaria-well-rim);
+  background: var(--solaria-backdrop);
+  border: 1px solid var(--solaria-card-border);
+  border-radius: var(--solaria-radius-btn);
 }
 
 details.help {
-  margin-top: 8px;
-  padding: 8px 11px;
-  font-size: 12px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  font-size: 14px;
   color: var(--solaria-ink-well-muted);
 }
 
 details.help summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
   font-weight: 700;
   color: var(--solaria-ink-link);
 }
 
 details.help p {
-  margin: 6px 0 0;
-  line-height: 1.45;
+  margin: 8px 0 0;
+  line-height: 1.5;
 }
 
 .endpoint-line {
-  margin: 0 0 8px;
-  font-size: 12px;
+  margin: 0 0 10px;
+  font-size: 14px;
   color: var(--solaria-ink-muted);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .connect-row {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   align-items: flex-end;
+  flex-wrap: wrap;
 }
 
 .connect-row .field {
-  flex: 1 1 auto;
+  flex: 1 1 220px;
   min-width: 0;
 }
 
@@ -558,31 +634,29 @@ details.help p {
 }
 
 .connect-note {
-  margin: 7px 0 0;
+  margin: 10px 0 0;
 }
 
-/* Service Overview 4-column horizontal metric well */
+/* Service overview metrics */
 .metrics-horizontal {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 0 0 10px;
-  padding: 8px 0;
+  margin: 0 0 12px;
+  padding: 10px 0;
 }
 
 .metrics-horizontal > div {
-  padding: 2px 12px;
-  border-right: 1px solid var(--solaria-divider-top);
-  box-shadow: 1px 0 0 var(--solaria-divider-bot);
+  padding: 4px 12px;
+  border-right: 1px solid var(--solaria-card-border);
   min-width: 0;
 }
 
 .metrics-horizontal > div:last-child {
   border-right: 0;
-  box-shadow: none;
 }
 
 .metrics-horizontal dt {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--solaria-ink-well-muted);
   margin-bottom: 3px;
@@ -590,8 +664,9 @@ details.help p {
 
 .metrics-horizontal dd {
   margin: 0;
-  font-size: 13px;
-  font-weight: 750;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
   color: var(--solaria-ink);
   overflow-wrap: anywhere;
 }
@@ -601,49 +676,48 @@ details.help p {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  padding: 7px 11px;
-  margin-bottom: 10px;
-  font-size: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 14px;
   color: var(--solaria-ink-well-muted);
 }
 
 .classes-label {
   font-weight: 700;
   color: var(--solaria-ink-well-muted);
-  margin-right: 2px;
+  margin-right: 4px;
 }
 
 .class-chip {
   font-family: var(--solaria-font-mono);
-  font-size: 11px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--solaria-ink-code);
-  background: var(--solaria-panel-bg);
-  border: 1px solid var(--solaria-well-sh);
-  border-radius: 2px;
-  padding: 1px 6px;
+  background: var(--solaria-card-bg);
+  border: 1px solid var(--solaria-card-border);
+  border-radius: 4px;
+  padding: 2px 8px;
 }
 
 #mock-warning {
-  margin-bottom: 0;
+  margin-bottom: 16px;
 }
 
 /* Student Scans Workspace */
 .workspace-card {
-  margin-bottom: 14px;
+  margin-bottom: var(--solaria-space-gap);
 }
 
 .retention-note {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--solaria-ink-muted);
-  font-weight: 550;
+  font-weight: 500;
 }
 
-/* Variation A: Master-detail split (~46% left, ~54% right) */
 .master-detail {
   display: grid;
-  grid-template-columns: minmax(360px, 46fr) minmax(0, 54fr);
-  gap: 18px;
+  grid-template-columns: minmax(320px, 44fr) minmax(0, 56fr);
+  gap: var(--solaria-space-gap);
   align-items: start;
 }
 
@@ -655,47 +729,43 @@ details.help p {
   margin: 0;
   padding: 18px 16px;
   color: var(--solaria-ink-well-muted);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
 }
 
-/* Left column: Player Accordions */
 .accordion-stack {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .player-group {
-  border: 1px solid var(--solaria-well-sh);
-  border-radius: var(--solaria-radius-control);
-  background: var(--solaria-well-light);
-  box-shadow:
-    inset 1px 1px 0 var(--solaria-well-rim),
-    inset -1px -1px 0 var(--solaria-well-sh);
+  border: 1px solid var(--solaria-card-border);
+  border-radius: var(--solaria-radius-btn);
+  background: var(--solaria-backdrop);
   overflow: hidden;
 }
 
 .player-toggle {
   width: 100%;
+  min-height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 10px 14px;
   border: 0;
-  border-bottom: 1px solid var(--solaria-divider-top);
+  border-bottom: 1px solid var(--solaria-card-border);
   border-radius: 0;
-  background: linear-gradient(180deg, var(--solaria-group-header-top), var(--solaria-group-header-bot));
+  background: var(--solaria-panel-bg);
   color: var(--solaria-ink);
   text-align: left;
-  font-size: 13px;
-  font-weight: 750;
-  box-shadow: inset 0 1px 0 var(--solaria-bevel-hi);
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .player-toggle:hover:not(:disabled) {
-  background: linear-gradient(180deg, var(--solaria-group-header-hover-top), var(--solaria-group-header-hover-bot));
+  background: var(--solaria-row-hover);
 }
 
 .player-toggle[aria-expanded="false"] {
@@ -707,14 +777,15 @@ details.help p {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 
 .chevron {
   display: inline-block;
-  width: 14px;
+  width: 16px;
   text-align: center;
   color: var(--solaria-ink-link);
-  font-size: 12px;
+  font-size: 13px;
   transition: transform 0.12s ease;
 }
 
@@ -724,47 +795,46 @@ details.help p {
 
 .player-id-tag {
   font-family: var(--solaria-font-mono);
-  font-size: 11.5px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--solaria-ink-code);
-  background: var(--solaria-panel-bg);
-  border: 1px solid var(--solaria-bevel-sh-inner);
-  border-radius: 2px;
-  padding: 1px 5px;
+  background: var(--solaria-card-bg);
+  border: 1px solid var(--solaria-card-border);
+  border-radius: 4px;
+  padding: 2px 7px;
 }
 
 .player-count-pill {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   color: var(--solaria-ink-well-muted);
-  background: var(--solaria-panel-bg);
-  border: 1px solid var(--solaria-well-sh);
+  background: var(--solaria-card-bg);
+  border: 1px solid var(--solaria-card-border);
   border-radius: var(--solaria-radius-pill);
-  padding: 2px 8px;
+  padding: 2px 10px;
   white-space: nowrap;
 }
 
 .player-scans {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
+  gap: 8px;
+  padding: 10px;
 }
 
 .scan-row.secondary {
   display: block;
   width: 100%;
+  min-height: 44px;
   text-align: left;
   margin: 0;
-  padding: 9px 11px;
-  background: var(--solaria-row-bg);
+  padding: 10px 12px;
+  background: var(--solaria-card-bg);
   color: var(--solaria-ink);
-  border: 1px solid var(--solaria-well-sh);
-  border-radius: var(--solaria-radius-control);
-  box-shadow:
-    inset 1px 1px 0 var(--solaria-bevel-hi),
-    inset -1px -1px 0 var(--solaria-bevel-sh);
-  line-height: 1.38;
+  border: 1px solid var(--solaria-card-border);
+  border-radius: var(--solaria-radius-btn);
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
@@ -776,10 +846,8 @@ details.help p {
 .scan-row.secondary[aria-pressed="true"] {
   background: var(--solaria-row-active-bg);
   color: var(--solaria-row-active-ink);
-  border-color: var(--solaria-row-active-border);
-  box-shadow:
-    inset 4px 0 0 var(--solaria-cyan),
-    inset 0 1px 0 var(--solaria-bevel-hi);
+  border-color: var(--solaria-cta-top);
+  border-left-width: 4px;
 }
 
 .scan-row-top {
@@ -787,11 +855,12 @@ details.help p {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
 }
 
 .scan-title {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 750;
   display: inline-flex;
   align-items: center;
@@ -800,8 +869,9 @@ details.help p {
 }
 
 .scan-conf {
-  font-weight: 650;
-  font-size: 12px;
+  font-weight: 600;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
   color: var(--solaria-ink-muted);
 }
 
@@ -810,8 +880,9 @@ details.help p {
 }
 
 .scan-time {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--solaria-ink-muted);
   white-space: nowrap;
 }
@@ -825,7 +896,7 @@ details.help p {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--solaria-ink-muted);
   flex-wrap: wrap;
@@ -837,9 +908,9 @@ details.help p {
 
 .status-tag {
   display: inline-block;
-  padding: 1px 6px;
-  border-radius: 2px;
-  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 13px;
   font-weight: 700;
   border: 1px solid transparent;
 }
@@ -868,69 +939,66 @@ details.help p {
   border-color: var(--solaria-notice-info-border);
 }
 
-/* Right column: Always-visible sticky Review Classification Pane */
+/* Sticky Review Classification Pane */
 .review-pane {
   position: sticky;
   top: 16px;
-  background: var(--solaria-review-bg);
-  border: 1px solid var(--solaria-panel-outline);
-  border-radius: var(--solaria-radius-panel);
-  padding: 14px 16px;
-  box-shadow:
-    inset 1px 1px 0 var(--solaria-bevel-hi),
-    inset -1px -1px 0 var(--solaria-bevel-sh);
+  background: var(--solaria-backdrop);
+  border: 1px solid var(--solaria-card-border);
+  border-radius: var(--solaria-radius-card);
+  padding: 20px;
   min-width: 0;
 }
 
 .review-pane .section-heading {
-  margin-bottom: 10px;
-  padding-bottom: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
 }
 
 .review-student {
-  margin: 0 0 8px;
-  font-size: 12px;
+  margin: 0 0 10px;
+  font-size: 14px;
   font-weight: 650;
   color: var(--solaria-ink);
   overflow-wrap: anywhere;
 }
 
 #review-mock-warning {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .review-hero-row {
   display: grid;
-  grid-template-columns: 142px minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: 148px minmax(0, 1fr);
+  gap: 16px;
   align-items: start;
-  margin-bottom: 10px;
+  margin-bottom: 14px;
 }
 
 #thumbnail {
   display: block;
-  width: 142px;
-  height: 142px;
+  width: 148px;
+  height: 148px;
   padding: 6px;
   background: var(--solaria-viewport-bg);
-  border: 2px solid var(--solaria-cyan);
-  border-radius: var(--solaria-radius-control);
-  box-shadow: inset 0 0 0 1px rgba(140, 232, 248, 0.25);
+  border: 2px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-btn);
   object-fit: contain;
 }
 
 .metrics {
   margin: 0;
-  padding: 2px 11px;
+  padding: 4px 12px;
+  background: var(--solaria-card-bg);
 }
 
 .metrics > div {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--solaria-divider-top);
-  font-size: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--solaria-card-border);
+  font-size: 14px;
 }
 
 .metrics > div:last-child {
@@ -939,7 +1007,7 @@ details.help p {
 
 .metrics dt {
   color: var(--solaria-ink-well-muted);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .metrics dd {
@@ -947,12 +1015,13 @@ details.help p {
   text-align: right;
   color: var(--solaria-ink);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .quality-hint {
-  margin: 7px 0 0;
-  font-size: 12px;
+  margin: 8px 0 0;
+  font-size: 14px;
   font-weight: 600;
   color: var(--solaria-ink-muted);
 }
@@ -961,17 +1030,15 @@ details.help p {
   color: var(--solaria-notice-err-ink);
   background: var(--solaria-notice-err-bg);
   border: 1px solid var(--solaria-notice-err-border);
-  border-radius: var(--solaria-radius-control);
-  padding: 6px 9px;
+  border-radius: var(--solaria-radius-btn);
+  padding: 8px 12px;
 }
 
 .sub-label {
-  margin: 0 0 5px;
-  font-size: 11.5px;
+  margin: 0 0 8px;
+  font-size: 14px;
   font-weight: 750;
   color: var(--solaria-ink-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
 }
 
 .predictions {
@@ -979,7 +1046,7 @@ details.help p {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   padding: 0;
-  margin: 0 0 12px;
+  margin: 0 0 14px;
   list-style: none;
 }
 
@@ -988,37 +1055,37 @@ details.help p {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
-  background: var(--solaria-well-light);
+  padding: 9px 12px;
+  background: var(--solaria-card-bg);
   color: var(--solaria-ink);
-  border: 1px solid var(--solaria-well-sh);
-  border-left: 3px solid var(--solaria-cyan);
-  border-radius: var(--solaria-radius-control);
-  font-size: 12.5px;
+  border: 1px solid var(--solaria-card-border);
+  border-left: 3px solid var(--solaria-cta-top);
+  border-radius: var(--solaria-radius-btn);
+  font-size: 14px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   text-transform: capitalize;
 }
 
 #override-form {
-  border-top: 1px solid var(--solaria-divider-top);
-  box-shadow: inset 0 1px 0 var(--solaria-divider-bot);
-  padding-top: 11px;
-  margin-bottom: 12px;
+  border-top: 1px solid var(--solaria-card-border);
+  padding-top: 14px;
+  margin-bottom: 14px;
 }
 
 .form-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 9px;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
 .note-field {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .override-helper {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
 }
 
 .form-save-row {
@@ -1026,68 +1093,56 @@ details.help p {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  margin-top: 8px;
+  margin-top: 12px;
 }
 
 #application-status {
   margin: 0;
-  font-size: 12px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--solaria-ink-muted);
 }
 
 .history-heading {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 750;
   color: var(--solaria-ink);
-  margin: 0 0 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.history-heading::before {
-  content: "";
-  width: 3px;
-  height: 13px;
-  border-radius: 1px;
-  background: var(--solaria-cyan);
+  margin: 0 0 8px;
 }
 
 #history {
   margin: 0;
-  padding: 9px 12px 9px 26px;
+  padding: 10px 14px 10px 28px;
+  background: var(--solaria-card-bg);
   color: var(--solaria-ink-well-muted);
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 #history.empty-history {
   list-style: none;
-  padding-left: 12px;
+  padding-left: 14px;
 }
 
 .review-empty {
   padding: 28px 18px;
   text-align: center;
+  background: var(--solaria-card-bg);
   color: var(--solaria-ink-well-muted);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
 }
 
-/* Compact Light Footer */
 footer {
-  font-size: 11.5px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.55;
   color: var(--solaria-ink-muted);
-  border-top: 1px solid var(--solaria-divider-top);
-  box-shadow: inset 0 1px 0 var(--solaria-divider-bot);
-  padding: 12px 2px 4px;
+  border-top: 1px solid var(--solaria-card-border);
+  padding: 16px 2px 8px;
 }
 
-@media (max-width: 980px) {
-  .top-strip,
+@media (max-width: 960px) {
   .master-detail {
     grid-template-columns: 1fr;
   }
@@ -1103,22 +1158,49 @@ footer {
 
   .metrics-horizontal > div {
     border-right: 0;
-    box-shadow: none;
   }
 }
 
 @media (max-width: 640px) {
   .shell {
-    padding: 12px 14px 16px;
+    padding: 12px 16px 24px;
   }
 
   .masthead {
-    flex-direction: column;
-    align-items: flex-start;
+    padding: 10px 14px;
+    gap: 10px;
   }
 
-  .card {
-    padding: 13px 14px;
+  .brand {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .masthead-actions {
+    position: static;
+    max-width: 100%;
+  }
+
+  .connection-btn {
+    white-space: normal;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .connection-popover {
+    left: 0;
+    right: 0;
+    width: 100%;
+    padding: 16px;
+  }
+
+  .connection-popover .metrics-horizontal {
+    grid-template-columns: 1fr;
+  }
+
+  .card,
+  .review-pane {
+    padding: 16px;
   }
 
   .review-hero-row,
@@ -1134,7 +1216,11 @@ footer {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
   }
 }

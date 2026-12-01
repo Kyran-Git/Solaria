@@ -16,48 +16,42 @@
 <body>
 <div class="shell">
   <header class="masthead">
-    <div class="masthead-left">
-      <div class="brand-row">
-        <a class="brand" href="/">✺ SOLARIA <span class="brand-sep" aria-hidden="true">|</span> <span class="brand-sub">TEACHER CONSOLE</span></a>
+    <a class="brand" href="/">✺ SOLARIA <span class="brand-sep" aria-hidden="true">|</span> <span class="brand-sub">Teacher console</span></a>
+    <div class="masthead-actions">
+      <span class="badge training-header-badge" id="header-training-badge" hidden></span>
+      <button type="button" id="connection-badge" class="connection-btn" aria-expanded="false" aria-controls="connection-popover">
+        <span class="connection-dot" aria-hidden="true"></span>
+        <span id="connection-badge-text">Not connected · Connect</span>
+      </button>
+    </div>
+
+    <div id="connection-popover" class="connection-popover card" role="dialog" aria-labelledby="connection-popover-title" hidden>
+      <div class="section-heading popover-header">
+        <h2 id="connection-popover-title">Service connection</h2>
+        <div class="heading-right">
+          <button type="button" id="connection-close" class="secondary">Close</button>
+        </div>
       </div>
-      <p class="masthead-subtitle">Students scan their drawings in Minecraft. Monitor AI results here and correct a classification when needed.</p>
-    </div>
-    <div class="masthead-badges">
-      <span class="badge training-header-badge" id="header-training-badge" hidden>Idle</span>
-      <span class="badge" id="connection-badge">Disconnected</span>
-    </div>
-  </header>
+      <p class="endpoint-line">Endpoint <code id="endpoint"></code></p>
+      <form id="connect-form">
+        <div id="token-field-wrap" class="field">
+          <label for="token">Startup bearer token</label>
+          <input id="token" type="password" maxlength="256" autocomplete="off" spellcheck="false" placeholder="Enter startup bearer token" required>
+        </div>
+        <div class="actions">
+          <button type="submit" id="connect">Connect</button>
+          <button type="button" id="disconnect" class="secondary" hidden disabled>Disconnect</button>
+        </div>
+        <p class="muted small connect-note">Kept in page memory only. Disconnecting or refreshing clears it. Do not share it with students.</p>
+      </form>
+      <details class="help well"><summary>Where do I get a token?</summary>
+        <p>Use the value of <code>SOLARIA_STARTUP_TOKEN</code> from the terminal where you started the service. Native mode prints a generated token if none was configured.</p>
+        <p><strong>UNAUTHORIZED</strong> means the token does not match. The page is public; all API calls require authentication. Do not put tokens in URLs.</p>
+      </details>
 
-  <noscript><p class="notice warning">Enable JavaScript to monitor and review scans.</p></noscript>
-  <p id="notice" class="notice" role="status" aria-live="polite">Connect with your private startup token to view classroom results.</p>
-
-  <main>
-    <section class="top-strip" aria-label="Service connection and overview">
-      <article class="card">
-        <div class="section-heading"><h2>Connect to your service</h2></div>
-        <p class="endpoint-line">Endpoint <code id="endpoint"></code></p>
-        <form id="connect-form">
-          <div class="connect-row">
-            <div class="field">
-              <label for="token">Startup bearer token</label>
-              <input id="token" type="password" maxlength="256" autocomplete="off" spellcheck="false" placeholder="Enter startup bearer token" required>
-            </div>
-            <div class="actions">
-              <button type="submit" id="connect">Connect</button>
-              <button class="secondary" type="button" id="disconnect" disabled>Disconnect</button>
-            </div>
-          </div>
-          <p class="muted small connect-note">Kept in page memory only. Disconnecting or refreshing clears it. Do not share it with students.</p>
-        </form>
-        <details class="help well"><summary>Where do I get a token?</summary>
-          <p>Use the value of <code>SOLARIA_STARTUP_TOKEN</code> from the terminal where you started the service. Native mode prints a generated token if none was configured.</p>
-          <p><strong>UNAUTHORIZED</strong> means the token does not match. The page is public; all API calls require authentication. Do not put tokens in URLs.</p>
-        </details>
-      </article>
-
-      <article class="card">
+      <div class="popover-overview">
         <div class="section-heading">
-          <h2>Service overview</h2>
+          <h3>Service overview</h3>
           <div class="heading-right">
             <button class="text-button" id="refresh" type="button" disabled>Refresh</button>
           </div>
@@ -69,13 +63,19 @@
           <div><dt>In flight / pending</dt><dd id="queue">—</dd></div>
         </dl>
         <div class="classes-bar well" id="classes">Connect to load supported classes.</div>
-        <p class="notice warning" id="mock-warning" hidden>MOCK MODE · Synthetic result, not real recognition.</p>
-      </article>
-    </section>
+      </div>
+    </div>
+  </header>
 
+  <noscript><p class="notice warning">Enable JavaScript to monitor and review scans.</p></noscript>
+  <p id="notice" class="notice" role="status" aria-live="polite">Connect with your private startup token to view classroom results.</p>
+  <p class="notice warning" id="mock-warning" hidden>MOCK MODE · Synthetic result, not real recognition.</p>
+
+  <main>
     <nav class="workspace-tabs" aria-label="Console workspaces" role="tablist">
-      <button type="button" id="tab-scans" class="workspace-tab" role="tab" aria-selected="true" aria-controls="workspace-scans">Student Scans</button>
-      <button type="button" id="tab-training" class="workspace-tab" role="tab" aria-selected="false" aria-controls="workspace-training">Model Training <span id="training-tab-badge" class="tab-status-badge" hidden></span></button>
+      <button type="button" id="tab-scans" class="workspace-tab" role="tab" aria-selected="true" aria-controls="workspace-scans" tabindex="0">Student scans</button>
+      <button type="button" id="tab-training" class="workspace-tab" role="tab" aria-selected="false" aria-controls="workspace-training" tabindex="-1">Model training <span id="training-tab-badge" class="tab-status-badge is-warn">Needs attention</span></button>
+      <button type="button" id="tab-how" class="workspace-tab" role="tab" aria-selected="false" aria-controls="workspace-how" tabindex="-1">How it works</button>
     </nav>
 
     <section id="workspace-scans" role="tabpanel" aria-labelledby="tab-scans">
@@ -161,185 +161,226 @@
     </section>
 
     <section id="workspace-training" class="training-workspace" role="tabpanel" aria-labelledby="tab-training" hidden>
-      <section class="card training-toolbar-card" aria-label="Training controls and live status">
-        <div class="section-heading">
-          <h2>Model training</h2>
-          <span id="training-mode-badge" class="badge training-pill" hidden>Classroom Demo</span>
-          <span id="training-ready-badge" class="badge training-pill" hidden>Model ready</span>
-          <div class="heading-right training-toolbar-controls">
-            <label for="train-run-select" class="sr-only">Select training run</label>
-            <select id="train-run-select" class="train-run-select" disabled>
-              <option value="">No runs yet</option>
-            </select>
-            <button id="train-refresh" class="text-button" type="button" disabled>Refresh</button>
-            <div class="audience-toggle" role="group" aria-label="Training audience view">
-              <button type="button" id="view-classroom" class="audience-btn" aria-pressed="true">Classroom View</button>
-              <button type="button" id="view-developer" class="audience-btn" aria-pressed="false">Developer Diagnostics</button>
-            </div>
-          </div>
+      <div class="training-utility-bar">
+        <div class="audience-toggle" role="group" aria-label="Training audience view">
+          <button type="button" id="view-classroom" class="audience-btn" aria-pressed="true">Classroom View</button>
+          <button type="button" id="view-developer" class="audience-btn" aria-pressed="false">Developer Diagnostics</button>
         </div>
+      </div>
 
-        <p id="train-demo-banner" class="notice warning" hidden>Classroom demo mode: displays real student drawing previews with simulated learning curves. It does not replace the live Minecraft ONNX model.</p>
+      <div id="panel-classroom" class="training-audience-panel classroom-layout">
+        <div class="training-verdict-slot">
+          <section id="verdict-card" class="card verdict-card is-neutral" aria-label="Training verdict">
+            <div id="verdict-progress-strip" class="verdict-progress-strip" hidden>
+              <div class="progress-strip-top">
+                <div class="progress-strip-meta">
+                  <span id="train-epoch-readout" class="progress-epoch-readout">—</span>
+                  <span id="train-phase-text" class="phase-explanation">Preparing...</span>
+                </div>
+                <div class="progress-strip-stats">
+                  <span class="progress-stat-chip">Live <strong id="train-live-acc">—</strong></span>
+                  <span class="progress-stat-chip">Best <strong id="train-best-acc">—</strong></span>
+                  <span id="train-progress-pct" class="progress-pct">0%</span>
+                </div>
+              </div>
+              <progress id="train-progress-bar" value="0" max="100"></progress>
+              <ol id="train-phase-stepper" class="phase-steps-compact" aria-label="Training phases">
+                <li id="phase-step-preparing" class="phase-step" data-stage="preparing">
+                  <span class="phase-step-index">1</span>
+                  <span class="phase-step-label">Preparing</span>
+                </li>
+                <li id="phase-step-warmup" class="phase-step" data-stage="warmup">
+                  <span class="phase-step-index">2</span>
+                  <span class="phase-step-label">Warm-up</span>
+                </li>
+                <li id="phase-step-fine-tuning" class="phase-step" data-stage="fine_tuning">
+                  <span class="phase-step-index">3</span>
+                  <span class="phase-step-label">Fine-tuning</span>
+                </li>
+                <li id="phase-step-ready" class="phase-step" data-stage="ready">
+                  <span class="phase-step-index">4</span>
+                  <span class="phase-step-label">Ready</span>
+                </li>
+              </ol>
+            </div>
 
-        <form id="train-start-form" class="training-starter-form">
-          <div class="starter-primary-row">
-            <div class="starter-field">
-              <label for="train-mode">Training mode</label>
-              <select id="train-mode" disabled>
-                <option value="demo">Classroom Demo (fast preview)</option>
-                <option value="real">Real PyTorch (trains checkpoint)</option>
+            <div class="verdict-pill-row">
+              <span id="verdict-status-pill" class="verdict-pill is-neutral">Not connected</span>
+              <span id="training-mode-badge" class="badge training-pill" hidden></span>
+              <span id="training-ready-badge" class="badge training-pill" hidden></span>
+            </div>
+
+            <h1 id="verdict-headline" class="verdict-headline">Connect to your service to see training</h1>
+
+            <div id="verdict-stats-row" class="verdict-stats-row">
+              <div class="verdict-stat verdict-stat-hero">
+                <strong id="verdict-hero-stat" class="verdict-hero-num">—</strong>
+                <span id="verdict-hero-label" class="verdict-stat-label">check drawings guessed right</span>
+              </div>
+              <div class="verdict-stat">
+                <strong id="verdict-chance-stat" class="verdict-stat-num">—</strong>
+                <span id="verdict-chance-label" class="verdict-stat-label">same as random guessing</span>
+              </div>
+              <div class="verdict-stat">
+                <strong id="verdict-train-stat" class="verdict-stat-num">—</strong>
+                <span id="verdict-train-label" class="verdict-stat-label">on its own practice drawings</span>
+              </div>
+            </div>
+
+            <p id="verdict-advice" class="verdict-advice">Open the connection details.</p>
+            <p id="train-not-improving-banner" class="notice warning" role="status" hidden></p>
+            <p id="train-demo-banner" class="notice warning" hidden></p>
+            <p id="train-error-banner" class="notice error" role="alert" hidden></p>
+
+            <div class="verdict-actions">
+              <button type="button" id="btn-new-run">Start a new run</button>
+              <button type="button" id="btn-toggle-settings" class="secondary" aria-expanded="false" aria-controls="train-settings-panel">Training settings</button>
+              <span id="verdict-run-label" class="verdict-run-label muted"></span>
+            </div>
+          </section>
+
+          <section id="train-settings-panel" class="card training-settings-panel" aria-label="Training settings" hidden>
+            <div class="section-heading">
+              <h2>Training settings</h2>
+              <div class="heading-right">
+                <button type="button" id="btn-close-settings" class="secondary">Close</button>
+              </div>
+            </div>
+
+            <div class="run-picker-row">
+              <label for="train-run-select">Saved runs</label>
+              <select id="train-run-select" class="train-run-select" disabled>
+                <option value="">No runs yet</option>
               </select>
+              <button type="button" id="train-refresh" class="secondary" disabled>Refresh</button>
             </div>
-            <div class="starter-field starter-field-narrow">
-              <label for="train-epochs">Epochs</label>
-              <input id="train-epochs" type="number" min="1" max="30" value="10" disabled required>
-            </div>
-            <div class="starter-actions">
-              <button type="submit" id="train-start-btn" disabled>Start Training</button>
-              <button type="button" id="train-stop-btn" class="secondary" disabled>Stop Training</button>
-            </div>
-          </div>
 
-          <p id="train-mode-note" class="muted small train-mode-note">Connect to inspect dataset availability and PyTorch support.</p>
-
-          <details id="train-advanced" class="well training-advanced">
-            <summary>Advanced settings</summary>
-            <div class="advanced-grid">
-              <div>
-                <label for="train-backbone">Backbone</label>
-                <select id="train-backbone" disabled>
-                  <option value="mobilenet_v3_small">mobilenet_v3_small</option>
-                </select>
+            <form id="train-start-form" class="training-starter-form">
+              <div class="starter-primary-row">
+                <div class="starter-field">
+                  <label for="train-mode">Training mode</label>
+                  <select id="train-mode" disabled>
+                    <option value="demo">Classroom Demo (fast preview)</option>
+                    <option value="real">Real PyTorch (trains checkpoint)</option>
+                  </select>
+                </div>
+                <div class="starter-field starter-field-narrow">
+                  <label for="train-epochs">Epochs</label>
+                  <input id="train-epochs" type="number" min="1" max="30" value="10" disabled required>
+                </div>
+                <div class="starter-actions">
+                  <button type="submit" id="train-start-btn" disabled>Start Training</button>
+                  <button type="button" id="train-stop-btn" class="secondary" disabled>Stop Training</button>
+                </div>
               </div>
-              <div>
-                <label for="train-warmup">Warm-up epochs</label>
-                <input id="train-warmup" type="number" min="0" max="30" value="2" disabled>
-              </div>
-              <div>
-                <label for="train-batch-size">Batch size</label>
-                <input id="train-batch-size" type="number" min="2" max="64" value="16" disabled>
-              </div>
-              <div>
-                <label for="train-seed">Random seed</label>
-                <input id="train-seed" type="number" min="0" max="999999" value="42" disabled>
-              </div>
-            </div>
-          </details>
-        </form>
 
-        <div id="train-progress-banner" class="well training-progress-banner">
-          <ol id="train-phase-stepper" class="phase-stepper" aria-label="Training phases">
-            <li id="phase-step-preparing" class="phase-step" data-stage="preparing">
-              <span class="phase-step-index">1</span>
-              <span class="phase-step-label">Preparing</span>
-            </li>
-            <li id="phase-step-warmup" class="phase-step" data-stage="warmup">
-              <span class="phase-step-index">2</span>
-              <span class="phase-step-label">Warm-up</span>
-            </li>
-            <li id="phase-step-fine-tuning" class="phase-step" data-stage="fine_tuning">
-              <span class="phase-step-index">3</span>
-              <span class="phase-step-label">Fine-tuning</span>
-            </li>
-            <li id="phase-step-ready" class="phase-step" data-stage="ready">
-              <span class="phase-step-index">4</span>
-              <span class="phase-step-label">Ready</span>
-            </li>
-          </ol>
+              <p id="train-mode-note" class="muted small train-mode-note">Connect to inspect dataset availability and PyTorch support.</p>
 
-          <div class="progress-meter-row">
-            <progress id="train-progress-bar" value="0" max="100"></progress>
-            <span id="train-progress-pct" class="progress-pct">0%</span>
-          </div>
-
-          <div class="progress-meta-row">
-            <p id="train-phase-text" class="phase-explanation">Connect with your startup token to inspect dataset splits or run a training session.</p>
-            <dl class="progress-readouts">
-              <div><dt>Epoch</dt><dd id="train-epoch-readout">—</dd></div>
-              <div><dt>Live accuracy</dt><dd id="train-live-acc">—</dd></div>
-              <div><dt>Best accuracy</dt><dd id="train-best-acc">—</dd></div>
-            </dl>
-          </div>
+              <details id="train-advanced" class="well training-advanced">
+                <summary>Advanced settings</summary>
+                <div class="advanced-grid">
+                  <div>
+                    <label for="train-backbone">Backbone</label>
+                    <select id="train-backbone" disabled>
+                      <option value="mobilenet_v3_small">mobilenet_v3_small</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="train-warmup">Warm-up epochs</label>
+                    <input id="train-warmup" type="number" min="0" max="30" value="2" disabled>
+                  </div>
+                  <div>
+                    <label for="train-batch-size">Batch size</label>
+                    <input id="train-batch-size" type="number" min="2" max="64" value="16" disabled>
+                  </div>
+                  <div>
+                    <label for="train-seed">Random seed</label>
+                    <input id="train-seed" type="number" min="0" max="999999" value="42" disabled>
+                  </div>
+                </div>
+              </details>
+            </form>
+          </section>
         </div>
 
-        <p id="train-error-banner" class="notice error" hidden></p>
-      </section>
-
-      <div id="panel-classroom" class="training-audience-panel">
-        <section class="card training-section" aria-label="Watch the AI learn">
+        <section id="stage-card" class="card training-section" aria-label="Watch the AI learn">
           <div class="section-heading">
             <h2>Watch the AI learn</h2>
-            <span id="scrubber-epoch-label" class="badge">No epochs yet</span>
-            <div class="heading-right scrubber-controls">
-              <button type="button" id="scrubber-play" class="text-button" disabled>Play</button>
-              <label class="follow-live-label" for="scrubber-follow">
-                <input type="checkbox" id="scrubber-follow" checked>
-                Follow live
-              </label>
-            </div>
           </div>
 
-          <div class="scrubber-bar well">
-            <label for="epoch-scrubber" class="sr-only">Inspect epoch</label>
+          <div class="stage-controls">
+            <button type="button" id="scrubber-play" class="secondary" disabled>Play</button>
+            <label class="scrubber-slider-label" for="epoch-scrubber">
+              <span id="scrubber-epoch-label">Epoch 0 of 0</span>
+            </label>
             <input type="range" id="epoch-scrubber" min="1" max="1" value="1" disabled>
-            <span id="scrubber-metrics" class="scrubber-metrics">Start or select a run to scrub through validation drawings across epochs.</span>
+            <label class="follow-live-label" id="scrubber-follow-wrap" hidden>
+              <input type="checkbox" id="scrubber-follow" checked>
+              Follow live
+            </label>
           </div>
 
-          <p id="tracked-empty" class="well empty-state">No tracked validation drawings loaded yet. Start a run to watch how the AI's guesses sharpen epoch by epoch.</p>
-          <div id="tracked-gallery" class="tracked-gallery" hidden></div>
+          <p id="scrubber-metrics" class="muted small scrubber-metrics" hidden></p>
+          <p id="tracked-empty" class="well empty-state">Start or select a run to watch the AI guess student drawings.</p>
+
+          <div id="tracked-gallery" class="stage-container" hidden>
+            <div class="stage-layout">
+              <figure class="stage-figure">
+                <div class="stage-drawing-frame">
+                  <img id="stage-drawing-img" width="240" height="240" alt="">
+                </div>
+                <figcaption id="stage-drawing-caption" class="stage-drawing-caption"></figcaption>
+              </figure>
+              <div class="stage-details">
+                <h3 id="stage-guesses-heading" class="stage-guesses-heading">AI's top guesses</h3>
+                <ul id="stage-top3" class="stage-top3"></ul>
+                <div id="stage-callout" class="notice stage-callout" role="status"></div>
+              </div>
+            </div>
+            <div id="stage-planet-bar" class="stage-planet-bar" role="group" aria-label="Choose a planet drawing"></div>
+          </div>
         </section>
 
-        <div class="classroom-grid-2">
-          <section class="card training-section" aria-label="Accuracy journey">
-            <div class="section-heading">
-              <h2>Accuracy journey</h2>
-              <span id="accuracy-best-callout" class="badge">Best: —</span>
-            </div>
-            <div class="chart-legend" aria-hidden="true">
-              <span class="legend-item"><span class="legend-swatch swatch-warmup"></span>Warm-up</span>
-              <span class="legend-item"><span class="legend-swatch swatch-finetune"></span>Fine-tuning</span>
-              <span class="legend-item"><span class="legend-line line-val"></span>Validation accuracy</span>
-            </div>
-            <div class="canvas-wrap well">
-              <canvas id="classroom-acc-canvas" width="600" height="260" aria-label="Validation accuracy across training epochs"></canvas>
-            </div>
-            <p id="classroom-acc-summary" class="muted small chart-caption">Validation accuracy will appear here after the first epoch completes.</p>
-          </section>
-
-          <section class="card training-section" aria-label="Classroom dataset balance">
-            <div class="section-heading">
-              <h2>Classroom dataset balance</h2>
-              <span id="dataset-balance-badge" class="badge">No dataset</span>
-            </div>
-            <p id="dataset-balance-note" class="muted small balance-note">Connect to inspect how student drawings are split across Train, Validation, and Test sets.</p>
-            <div id="dataset-split-totals" class="split-totals well">
-              <span>Train: —</span>
-              <span>Validation: —</span>
-              <span>Test: —</span>
-            </div>
-            <div class="canvas-wrap well">
-              <canvas id="dataset-balance-canvas" width="560" height="260" aria-label="Per-planet drawing counts across train, validation, and test splits"></canvas>
-            </div>
-            <ul id="dataset-balance-list" class="sr-only"></ul>
-          </section>
-        </div>
-
-        <section class="card training-section" aria-label="How Solaria sees a drawing">
+        <section id="accuracy-chart-card" class="card training-section" aria-label="Accuracy over time">
           <div class="section-heading">
-            <h2>How Solaria sees a drawing</h2>
+            <h2>Accuracy over time</h2>
+            <span id="accuracy-best-callout" class="muted small"></span>
           </div>
-          <ol id="preprocessing-strip" class="pipeline-strip">
-            <li class="pipeline-step well"><span class="step-num">1</span><strong class="step-title">Crop to ink</strong><span class="step-desc">Trim blank page margins around the drawing.</span></li>
-            <li class="pipeline-step well"><span class="step-num">2</span><strong class="step-title">Center on square</strong><span class="step-desc">Pad to a clean 1:1 canvas without stretching.</span></li>
-            <li class="pipeline-step well"><span class="step-num">3</span><strong class="step-title">Resize to 224 px</strong><span class="step-desc">Scale uniformly for the neural network input.</span></li>
-            <li class="pipeline-step well"><span class="step-num">4</span><strong class="step-title">Practice copies</strong><span class="step-desc">Rotate and zoom slightly during training only.</span></li>
-            <li class="pipeline-step well"><span class="step-num">5</span><strong class="step-title">Score 10 planets</strong><span class="step-desc">Output confidence percentages across all 10 bodies.</span></li>
-          </ol>
+          <div class="chart-legend" aria-hidden="true">
+            <span class="legend-item"><span class="legend-line line-val"></span>Check drawings</span>
+            <span class="legend-item"><span class="legend-line line-train"></span>Practice drawings</span>
+            <span class="legend-item"><span class="legend-line line-chance"></span>Random guessing</span>
+          </div>
+          <div class="canvas-wrap">
+            <svg id="classroom-acc-svg" class="accuracy-svg" viewBox="0 0 520 240" role="img" aria-label="Accuracy over time chart"></svg>
+            <canvas id="classroom-acc-canvas" width="520" height="240" hidden></canvas>
+          </div>
+          <p id="classroom-acc-summary" class="muted small chart-caption">Accuracy over time will appear here after the first epoch completes.</p>
+        </section>
 
-          <h3 class="subsection-heading">Augmentation showcase</h3>
-          <p class="muted small">During training, each student drawing is turned into gentle practice variations so the AI recognizes planets drawn at slightly different angles or sizes.</p>
-          <p id="aug-empty" class="well empty-state">Augmentation previews will load from the classroom dataset once connected.</p>
-          <div id="augmentation-showcase" class="aug-showcase" hidden></div>
+        <section id="dataset-card" class="card training-section" aria-label="Your drawings">
+          <div class="section-heading">
+            <h2>Your drawings</h2>
+            <span id="dataset-balance-badge" class="badge">No dataset</span>
+          </div>
+          <div class="dataset-stats-3">
+            <div class="dataset-stat"><strong id="dataset-stat-train" class="dataset-stat-num">—</strong><span class="dataset-stat-label">to learn from</span></div>
+            <div class="dataset-stat"><strong id="dataset-stat-val" class="dataset-stat-num">—</strong><span class="dataset-stat-label">to check with</span></div>
+            <div class="dataset-stat"><strong id="dataset-stat-test" class="dataset-stat-num">—</strong><span class="dataset-stat-label">to test at the end</span></div>
+          </div>
+          <svg id="dataset-split-bar" class="dataset-split-bar" viewBox="0 0 300 20" role="img" aria-label="Dataset split bar"></svg>
+          <div id="dataset-split-totals" class="split-totals"></div>
+          <p id="dataset-small-warning" class="dataset-small-note notice warning" hidden></p>
+          <p id="dataset-balance-note" class="muted small balance-note">Connect to inspect how student drawings are split across learning, checking, and testing.</p>
+        </section>
+
+        <section id="epoch-grid-card" class="card training-section" aria-label="Which planets did it get right, epoch by epoch?">
+          <div class="section-heading">
+            <h2>Which planets did it get right, epoch by epoch?</h2>
+          </div>
+          <p id="epoch-grid-explain" class="muted small">A filled square means the AI guessed that planet correctly in that epoch.</p>
+          <div id="epoch-grid" class="epoch-grid" role="img" aria-label="No epochs recorded yet"></div>
+          <p id="epoch-grid-summary" class="muted small">No epochs recorded yet.</p>
         </section>
       </div>
 
@@ -432,6 +473,16 @@
           <div id="misclassified-grid" class="misclassified-grid" hidden></div>
         </section>
 
+        <section class="card training-section" aria-label="Per-planet dataset breakdown">
+          <div class="section-heading">
+            <h2>Per-planet dataset breakdown</h2>
+          </div>
+          <div class="canvas-wrap well">
+            <canvas id="dataset-balance-canvas" width="560" height="260" aria-label="Per-planet drawing counts across train, validation, and test splits"></canvas>
+          </div>
+          <ul id="dataset-balance-list" class="sr-only"></ul>
+        </section>
+
         <section class="card training-section" aria-label="Run config and environment">
           <div class="section-heading">
             <h2>Run config, environment &amp; warnings</h2>
@@ -459,7 +510,24 @@
       </div>
     </section>
 
-    <footer>Scanning happens in Minecraft; the Model Training tab runs Classroom Demo or Real PyTorch training jobs from the configured dataset. Review records and thumbnails stay in bounded memory and disappear on service restart or expiry. Minecraft polls teacher decisions, reports student consent, and unlocks Build travel (with /solaria return) once both approve.</footer>
+    <section id="workspace-how" class="how-workspace" role="tabpanel" aria-labelledby="tab-how" hidden>
+      <section class="card training-section" aria-label="How Solaria sees a drawing">
+        <div class="section-heading">
+          <h2>How Solaria sees a drawing</h2>
+        </div>
+        <ol id="preprocessing-strip" class="how-pipeline"></ol>
+      </section>
+
+      <section id="how-aug-section" class="card training-section" aria-label="Practice variations">
+        <div class="section-heading">
+          <h2>Practice variations</h2>
+        </div>
+        <p id="aug-empty" class="well empty-state">Connect to view practice variations from your dataset.</p>
+        <div id="augmentation-showcase" class="aug-showcase" hidden></div>
+      </section>
+    </section>
+
+    <footer>Students scan their drawings in Minecraft. Monitor AI results here and correct a classification when needed. The Model training tab runs Classroom Demo or Real PyTorch training jobs from the configured dataset. Review records and thumbnails stay in bounded memory and disappear on service restart or expiry. Minecraft polls teacher decisions, reports student consent, and unlocks Build travel (with /solaria return) once both approve.</footer>
   </main>
 </div>
 </body>
