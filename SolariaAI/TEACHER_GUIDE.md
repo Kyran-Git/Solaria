@@ -22,6 +22,8 @@ python -m venv .\SolariaAI\.venv
 
 ## [Docker and Teacher Console Setup]
 
+> **New to Option A and Option B?** Read [OPTION_A_VS_OPTION_B.md](OPTION_A_VS_OPTION_B.md) for a plain-English guide to how Practice Mode and Real AI Mode work, why `model.onnx` is needed, and how `SolariaAI` connects to Minecraft.
+
 ### Option A — Practice Mode (No Trained Model Needed)
 
 Starts the service with pretend test answers (you will see a `"Synthetic result, not real recognition"` warning). Paste this into PowerShell from the `Solaria` folder and leave the window open:
@@ -129,12 +131,11 @@ Click the **Model Training** tab in the Teacher Console to show students how the
 
 ### Use Your Newly Trained Model in Class
 
-After a **Real PyTorch** run finishes, look in `SolariaAI\runs\` for your new `<run-folder>` name, then paste this into PowerShell from the `Solaria` folder to convert and test it:
+After a **Real PyTorch** run finishes, paste this into PowerShell from the `Solaria` folder to convert and test your newest trained model (passing `.\SolariaAI\runs` automatically picks the latest `best.pt`, or you can pass a specific run folder or `best.pt` path):
 
 ```powershell
-New-Item -ItemType Directory -Force .\SolariaAI\runs\classroom | Out-Null
-.\SolariaAI\.venv\Scripts\solaria-classifier.exe export .\SolariaAI\runs\<run-folder>\best.pt .\SolariaAI\runs\classroom\model.onnx
-.\SolariaAI\.venv\Scripts\solaria-classifier.exe parity .\SolariaAI\runs\<run-folder>\best.pt .\SolariaAI\runs\classroom\model.onnx
+.\SolariaAI\.venv\Scripts\solaria-classifier.exe export .\SolariaAI\runs .\SolariaAI\runs\classroom\model.onnx
+.\SolariaAI\.venv\Scripts\solaria-classifier.exe parity .\SolariaAI\runs .\SolariaAI\runs\classroom\model.onnx
 ```
 
 Then press **Ctrl+C** in the Python window to stop the old service and start **Option B — Real AI Model Mode** above.
@@ -218,6 +219,7 @@ Press **T** in Minecraft, paste any command below, and press **Enter**.
 | `QUALITY_REJECTED` | Ask the student for brighter, even light and a clear centered photo, then scan again. |
 | `REVIEW_CONFLICT` / `NOT_FOUND` | Click **Clear selection** and pick the scan again, or ask the student for a fresh scan. |
 | `solaria-classifier: error: argument command: invalid choice: '...solaria-classifier.exe'` | Run `deactivate` (if a `(.venv)` prompt is shown), then retry. Or replace `.\SolariaAI\.venv\Scripts\solaria-classifier.exe` with `.\SolariaAI\.venv\Scripts\python.exe -m solaria_classifier` in the same command. |
+| `No best.pt checkpoint found` or `OSError: [Errno 22]` on `<run-folder>` | Run a **Real PyTorch** training job (not **Classroom Demo**), then use `.\SolariaAI\runs` (auto-picks the newest `best.pt`) instead of a `<run-folder>` placeholder. |
 | Service window stuck on `listening on 127.0.0.1:8000` | Normal — the service is running. Leave it open and use a second PowerShell window. |
 | Screen looks cut off in Minecraft | Open **Options → Video Settings** and lower **GUI Scale** (1–4). |
 
