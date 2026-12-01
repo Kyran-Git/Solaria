@@ -2,11 +2,14 @@ package net.kyrangit.solaria.client;
 
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.kyrangit.solaria.blueprint.AstronomyClass;
+import net.kyrangit.solaria.client.training.ClientTrainingState;
 import net.kyrangit.solaria.client.ui.SolariaButton;
 import net.kyrangit.solaria.client.ui.SolariaUiKit;
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics;
 import net.kyrangit.solaria.intro.IntroHub;
 import net.kyrangit.solaria.quiz.QuizPackets;
+import net.kyrangit.solaria.training.TrainingPackets;
+import net.kyrangit.solaria.training.TrainingStatus;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
@@ -18,6 +21,7 @@ import net.minecraft.network.chat.Component;
  */
 public final class ScannerMenuScreen extends Screen {
 	private boolean picking;
+	private boolean showingTrainingRow;
 	private UiLayoutMetrics.MenuLayout layout;
 
 	public ScannerMenuScreen() {
@@ -27,9 +31,22 @@ public final class ScannerMenuScreen extends Screen {
 	@Override
 	protected void init() {
 		if (picking) {
+			showingTrainingRow = false;
 			initPicker();
 		} else {
 			initMain();
+		}
+	}
+
+	@Override
+	public void tick() {
+		super.tick();
+		if (!picking) {
+			boolean active = ClientTrainingState.activeOrRecentStatus(System.nanoTime()).parsedMode()
+				!= TrainingStatus.Mode.HIDDEN;
+			if (active != showingTrainingRow) {
+				rebuildWidgets();
+			}
 		}
 	}
 
@@ -37,6 +54,27 @@ public final class ScannerMenuScreen extends Screen {
 		layout = UiLayoutMetrics.MenuLayout.computeMain(this.width, this.height);
 		addRenderableWidget(new SolariaButton(layout.closeButton(), Component.literal("Close"),
 			SolariaButton.Style.CLOSE_ICON, b -> onClose()));
+
+		TrainingPackets.Status training = ClientTrainingState.activeOrRecentStatus(System.nanoTime());
+		showingTrainingRow = training.parsedMode() != TrainingStatus.Mode.HIDDEN;
+		if (showingTrainingRow) {
+			UiLayoutMetrics.Rect sw = layout.subtitleWell();
+			int toggleW = layout.compact() ? 50 : 56;
+			int toggleH = layout.compact() ? 11 : 13;
+			int toggleY = layout.compact() ? sw.y() + 11 : sw.y() + 14;
+			UiLayoutMetrics.Rect toggleRect = new UiLayoutMetrics.Rect(
+				sw.right() - toggleW - 4, toggleY, toggleW, toggleH
+			);
+			addRenderableWidget(new SolariaButton(
+				toggleRect,
+				hudToggleComponent(),
+				SolariaButton.Style.DEFAULT,
+				b -> {
+					ClientTrainingState.toggleHud();
+					b.setMessage(hudToggleComponent());
+				}
+			));
+		}
 
 		boolean canScan = this.minecraft != null && this.minecraft.player != null && IntroHub.canScan(this.minecraft.player);
 		SolariaButton scan = new SolariaButton(layout.buttons().get(0), Component.translatable("solaria.menu.scan"),
@@ -113,11 +151,60 @@ public final class ScannerMenuScreen extends Screen {
 				sw.width() - 8, 9, sw.bottom() + 2, SolariaUiKit.TEXT_MUTED, false);
 		} else {
 			SolariaUiKit.drawWell(g, sw, SolariaUiKit.WELL_LIGHT);
-			SolariaUiKit.drawCenteredLines(g, this.font, Component.translatable("solaria.menu.hint"),
-				sw.x() + sw.width() / 2, sw.y() + Math.max(4, (sw.height() - 16) / 2),
-				sw.width() - 12, 10, sw.bottom() - 2, SolariaUiKit.TEXT_DARK, false);
+			TrainingPackets.Status training = ClientTrainingState.activeOrRecentStatus(System.nanoTime());
+			TrainingStatus.Mode trainingMode = training.parsedMode();
+			if (trainingMode != TrainingStatus.Mode.HIDDEN) {
+				SolariaUiKit.drawCenteredLines(g, this.font, Component.translatable("solaria.menu.hint"),
+					sw.x() + sw.width() / 2, sw.y() + (layout.compact() ? 2 : 3),
+					sw.width() - 12, 9, sw.bottom() - 2, SolariaUiKit.TEXT_DARK, false);
+				int chipH = layout.compact() ? 11 : 13;
+				int chipY = layout.compact() ? sw.y() + 11 : sw.y() + 14;
+				int toggleSpace = showingTrainingRow ? (layout.compact() ? 58 : 64) : 4;
+				UiLayoutMetrics.Rect chipRect = new UiLayoutMetrics.Rect(
+					sw.x() + 4, chipY, Math.max(40, sw.width() - 4 - toggleSpace), chipH
+				);
+				SolariaUiKit.drawChip(g, this.font, chipRect, trainingChipLabel(training, trainingMode),
+					trainingChipDot(trainingMode));
+			} else {
+				SolariaUiKit.drawCenteredLines(g, this.font, Component.translatable("solaria.menu.hint"),
+					sw.x() + sw.width() / 2, sw.y() + Math.max(4, (sw.height() - 16) / 2),
+					sw.width() - 12, 10, sw.bottom() - 2, SolariaUiKit.TEXT_DARK, false);
+			}
 		}
 		super.extractRenderState(g, mouseX, mouseY, partialTick);
+	}
+
+	private static Component hudToggleComponent() {
+		return Component.translatable(ClientTrainingState.isHudHidden()
+			? "solaria.training.menu.show_hud"
+			: "solaria.training.menu.hide_hud");
+	}
+
+	private static String trainingChipLabel(TrainingPackets.Status status, TrainingStatus.Mode mode) {
+		return switch (mode) {
+			case RUNNING -> status.totalEpochs() > 0
+				? Component.translatable("solaria.training.menu.running", status.epoch(), status.totalEpochs()).getString()
+				: Component.translatable("solaria.training.menu.running_percent", status.progressPercent()).getString();
+			case COMPLETED -> {
+				String key = status.modelReady()
+					? (status.accuracyPercent() >= 0 ? "solaria.training.menu.completed_acc" : "solaria.training.menu.completed")
+					: (status.accuracyPercent() >= 0 ? "solaria.training.menu.completed_demo_acc" : "solaria.training.menu.completed_demo");
+				yield status.accuracyPercent() >= 0
+					? Component.translatable(key, status.accuracyPercent()).getString()
+					: Component.translatable(key).getString();
+			}
+			case FAILED -> Component.translatable("solaria.training.menu.failed").getString();
+			case HIDDEN -> "";
+		};
+	}
+
+	private static int trainingChipDot(TrainingStatus.Mode mode) {
+		return switch (mode) {
+			case RUNNING -> SolariaUiKit.DOT_CYAN;
+			case COMPLETED -> SolariaUiKit.DOT_GREEN;
+			case FAILED -> SolariaUiKit.DOT_AMBER;
+			case HIDDEN -> SolariaUiKit.DOT_IDLE;
+		};
 	}
 
 	private static String capitalize(String s) {

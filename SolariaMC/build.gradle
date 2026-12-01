@@ -265,6 +265,18 @@ tasks.register('serviceClientTest', JavaExec) {
 	}
 }
 
+tasks.register('trainingStatusTest', JavaExec) {
+	group = 'verification'
+	description = 'Checks training status JSON parsing, loopback HTTP client, poller cadence/windowing, and client state.'
+	dependsOn testClasses, clientClasses
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'net.kyrangit.solaria.TrainingStatusTests'
+	systemProperty 'java.awt.headless', 'true'
+	javaLauncher = javaToolchains.launcherFor {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
 // Opt-in: requires a separate Python mock service and the host startup token in the environment.
 tasks.register('serviceClientSmoke', JavaExec) {
 	group = 'verification'
@@ -336,7 +348,7 @@ tasks.register('quizBankTest', JavaExec) {
 }
 
 tasks.named('test') {
-	dependsOn reviewGateTest, buildTravelTest, quizBankTest, uiLayoutTest
+	dependsOn reviewGateTest, buildTravelTest, quizBankTest, uiLayoutTest, trainingStatusTest
 	dependsOn foundationTest, wikiStructureTest, blueprintTest, surfacePainterTest, ringSystemTest, scanStateTest, cameraAccessTest, webcamTest, dimensionDataTest, serviceClientTest, planetWorldTest, introHubTest
 	// Tests use a Java main runner rather than a JUnit engine.
 	exclude '**/*'

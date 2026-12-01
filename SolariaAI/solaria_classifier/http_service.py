@@ -22,6 +22,7 @@ from .inference import MockClassifier, OnnxClassifier
 from .reviews import ReviewStore
 from .scan_processor import SCENARIOS, ServiceError, process_scan
 from .startup_token import load_token
+from .training_manager import TrainingManager
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 WEB_ASSETS = {
@@ -29,6 +30,8 @@ WEB_ASSETS = {
     "/assets/tokens.css": ("tokens.css", "text/css; charset=utf-8"),
     "/assets/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
     "/assets/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+    "/assets/training.css": ("training.css", "text/css; charset=utf-8"),
+    "/assets/training.js": ("training.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -45,6 +48,8 @@ class ScanRuntime:
         scenario: str = "success",
         max_body_bytes: int = MAX_BODY_BYTES,
         max_image_pixels: int = 4_000_000,
+        data_dir: str | Path | None = None,
+        runs_dir: str | Path | None = None,
     ) -> None:
         if not token or len(token) > 256 or not token.isascii() or not token.isprintable():
             raise ValueError(
@@ -72,6 +77,7 @@ class ScanRuntime:
         self.pending = self.active = self.timed_out = 0
         self.closed = False
         self.reviews = ReviewStore(classifier.classes)
+        self.training = TrainingManager(data_dir=data_dir, runs_dir=runs_dir)
 
     def health(self) -> dict:
         with self.lock:
@@ -148,6 +154,7 @@ class ScanRuntime:
 
     def close(self) -> None:
         self.closed = True
+        self.training.close()
         self.executor.shutdown(wait=True, cancel_futures=True)
 
 
@@ -214,6 +221,50 @@ class ScanHandler(BaseHTTPRequestHandler):
             raise ServiceError(401, "UNAUTHORIZED", "A valid startup bearer token is required.")
         if self.command == "GET" and self.path == "/v1/health":
             return runtime.health()
+        if self.command == "GET" and self.path == "/v1/training/status":
+            return runtime.training.status()
+        if self.command == "GET" and self.path == "/v1/training/dataset":
+            return runtime.training.dataset_info()
+        if self.command == "GET" and self.path == "/v1/training/runs":
+            return runtime.training.list_runs()
+        if self.command == "GET" and self.path.startswith("/v1/training/runs/"):
+            return runtime.training.get_run(self.path[len("/v1/training/runs/") :])
+        if self.command == "POST" and self.path == "/v1/training/start":
+            if self.headers.get_content_type() != "application/json":
+                raise ServiceError(415, "INPUT_INVALID", "Use Content-Type application/json.")
+            body = self._body(4096)
+            try:
+                payload = json.loads(body)
+            except (ValueError, UnicodeError):
+                raise ServiceError(400, "INPUT_INVALID", "Supply valid JSON.") from None
+            return runtime.training.start(payload)
+        if self.command == "POST" and self.path == "/v1/training/cancel":
+            if self.headers.get("Transfer-Encoding"):
+                raise ServiceError(400, "INPUT_INVALID", "Chunked HTTP bodies are not supported.")
+            lengths = self.headers.get_all("Content-Length", [])
+            if lengths:
+                if len(lengths) != 1 or not lengths[0].isdigit():
+                    raise ServiceError(411, "INPUT_INVALID", "Supply one Content-Length header.")
+                length = int(lengths[0])
+                if length > 4096:
+                    raise ServiceError(
+                        413, "INPUT_TOO_LARGE", "Request body exceeds the route limit."
+                    )
+                if length > 0:
+                    if self.headers.get_content_type() != "application/json":
+                        raise ServiceError(
+                            415, "INPUT_INVALID", "Use Content-Type application/json."
+                        )
+                    body = self._body(4096)
+                    try:
+                        payload = json.loads(body)
+                    except (ValueError, UnicodeError):
+                        raise ServiceError(400, "INPUT_INVALID", "Supply valid JSON.") from None
+                    if not isinstance(payload, dict) or payload:
+                        raise ServiceError(
+                            400, "INPUT_INVALID", "Cancel payload must be an empty JSON object."
+                        )
+            return runtime.training.cancel()
         if self.command == "GET" and self.path == "/v1/reviews":
             return runtime.reviews.feed()
         review_path = re.fullmatch(r"/v1/reviews/([a-f0-9]{32})(/override|/ack)?", self.path)
@@ -342,6 +393,8 @@ def serve(args) -> None:
         scenario=args.scenario,
         max_body_bytes=args.max_upload_bytes,
         max_image_pixels=args.max_image_pixels,
+        data_dir=getattr(args, "data_dir", None),
+        runs_dir=getattr(args, "runs_dir", None),
     )
 
     def stop(signum, frame):

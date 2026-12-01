@@ -111,7 +111,7 @@
       "required": ["api_version", "reason_code", "message"],
       "properties": {
         "api_version": {"const": "api_v1"},
-        "reason_code": {"enum": ["UNAUTHORIZED", "NOT_FOUND", "INPUT_INVALID", "INPUT_TOO_LARGE", "LABEL_NOT_IN_CLASSES", "QUEUE_FULL", "SERVICE_UNAVAILABLE", "MODEL_UNAVAILABLE", "SCAN_TIMEOUT", "INTERNAL_ERROR", "REVIEW_CONFLICT", "QUALITY_REJECTED"]},
+        "reason_code": {"enum": ["UNAUTHORIZED", "NOT_FOUND", "INPUT_INVALID", "INPUT_TOO_LARGE", "LABEL_NOT_IN_CLASSES", "QUEUE_FULL", "SERVICE_UNAVAILABLE", "MODEL_UNAVAILABLE", "SCAN_TIMEOUT", "INTERNAL_ERROR", "REVIEW_CONFLICT", "QUALITY_REJECTED", "TRAINING_ACTIVE", "TRAINING_NOT_ACTIVE", "TRAINING_UNAVAILABLE"]},
         "message": {"type": "string", "minLength": 1},
         "retry_after_ms": {"type": "integer", "minimum": 1}
       }

@@ -1,0 +1,433 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from pathlib import Path
+
+import jsonschema
+import pytest
+from PIL import Image, ImageDraw
+
+from solaria_classifier.classes import CLASS_IDS
+from solaria_classifier.http_service import ScanRuntime, SolariaHTTPServer
+from solaria_classifier.inference import MockClassifier
+from solaria_classifier.training_telemetry import discover_default_data_dir, inspect_dataset
+
+SCHEMA_DIR = Path(__file__).parents[1] / "docs" / "schemas"
+
+
+def _training_validator() -> jsonschema.Draft202012Validator:
+    schema = json.loads((SCHEMA_DIR / "training_v1.schema.json").read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator(schema)
+
+
+def _runtime_validator() -> jsonschema.Draft202012Validator:
+    schema = json.loads((SCHEMA_DIR / "runtime_v1.schema.json").read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator(schema)
+
+
+@contextmanager
+def running_training_service(**kwargs):
+    runtime = ScanRuntime(MockClassifier(), "test-private-token", **kwargs)
+    server = SolariaHTTPServer(runtime, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        runtime.close()
+        thread.join(timeout=5)
+
+
+def api_request(
+    server: SolariaHTTPServer,
+    method: str,
+    path: str,
+    body: bytes | dict | None = None,
+    *,
+    token: str | None = "test-private-token",
+    validate_schema: bool = True,
+    headers: dict[str, str] | None = None,
+):
+    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=15)
+    req_headers: dict[str, str] = {}
+    if token is not None:
+        req_headers["Authorization"] = f"Bearer {token}"
+    raw_body: bytes | None
+    if isinstance(body, dict):
+        raw_body = json.dumps(body).encode("utf-8")
+        req_headers["Content-Type"] = "application/json"
+    else:
+        raw_body = body
+    if raw_body is not None:
+        req_headers["Content-Length"] = str(len(raw_body))
+    if headers:
+        req_headers.update(headers)
+    try:
+        conn.request(method, path, body=raw_body, headers=req_headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        payload = json.loads(raw)
+        if validate_schema:
+            if resp.status >= 400:
+                _runtime_validator().validate(payload)
+            else:
+                _training_validator().validate(payload)
+        return resp.status, resp_headers, payload
+    finally:
+        conn.close()
+
+
+def _make_flat_dataset(root: Path, per_class: int = 6, *, use_the_sun: bool = True) -> None:
+    for c_idx, label in enumerate(CLASS_IDS):
+        folder_name = "the_sun" if (use_the_sun and label == "sun") else label
+        folder = root / folder_name
+        folder.mkdir(parents=True, exist_ok=True)
+        for i in range(per_class):
+            img = Image.new("RGB", (64, 64), (255, 255, 255))
+            draw = ImageDraw.Draw(img)
+            color = ((c_idx * 43 + i * 17) % 200, (c_idx * 71 + 40) % 200, (i * 53 + 60) % 200)
+            draw.ellipse((12, 12, 52, 52), fill=color, outline=(20, 20, 20), width=2)
+            img.save(folder / f"sample_{i}.jpg", format="JPEG")
+
+
+def _make_prepared_dataset(root: Path, per_split: dict[str, int]) -> None:
+    for split, count in per_split.items():
+        for c_idx, label in enumerate(CLASS_IDS):
+            folder = root / split / label
+            folder.mkdir(parents=True, exist_ok=True)
+            for i in range(count):
+                img = Image.new("RGB", (48, 48), (255, 255, 255))
+                draw = ImageDraw.Draw(img)
+                draw.ellipse(
+                    (8, 8, 40, 40),
+                    fill=((c_idx * 25) % 255, (i * 45) % 255, 120),
+                    outline=(0, 0, 0),
+                )
+                img.save(folder / f"{split}_{label}_{i}.png", format="PNG")
+
+
+def _wait_until_terminal(server: SolariaHTTPServer, timeout_s: float = 10.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        status, _, payload = api_request(server, "GET", "/v1/training/status")
+        assert status == 200
+        if payload["state"] in {"completed", "failed", "cancelled"}:
+            return payload
+        time.sleep(0.05)
+    raise AssertionError("Training run did not finish within timeout")
+
+
+def test_training_modules_do_not_eagerly_import_torch() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import solaria_classifier.http_service; "
+                "import solaria_classifier.training_manager; "
+                "import solaria_classifier.training_telemetry; "
+                "import sys; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'torchvision' not in sys.modules"
+            ),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_startup_status_and_zero_disk_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    missing_data = tmp_path / "no_dataset_here"
+    runs_dir = tmp_path / "runs"
+    with running_training_service(data_dir=missing_data, runs_dir=runs_dir) as server:
+        status, headers, payload = api_request(server, "GET", "/v1/training/status")
+        assert status == 200
+        assert headers["cache-control"] == "no-store"
+        assert payload == {
+            "api_version": "api_v1",
+            "state": "idle",
+            "run_id": None,
+            "phase": None,
+            "epoch": 0,
+            "total_epochs": 0,
+            "progress": 0.0,
+            "val_accuracy": None,
+            "model_ready": False,
+            "summary": None,
+        }
+
+        ds_status, ds_headers, ds_payload = api_request(server, "GET", "/v1/training/dataset")
+        assert ds_status == 200
+        assert ds_headers["cache-control"] == "no-store"
+        assert ds_payload["available"] is False
+        assert ds_payload["dataset_source"] == "unavailable"
+        assert ds_payload["dataset_summary"] is None
+
+        runs_status, _, runs_payload = api_request(server, "GET", "/v1/training/runs")
+        assert runs_status == 200
+        assert runs_payload == {"api_version": "api_v1", "active_run_id": None, "runs": []}
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_flat_folder_inspection_normalizes_the_sun_without_mutation(tmp_path: Path) -> None:
+    flat_dir = tmp_path / "flat"
+    _make_flat_dataset(flat_dir, per_class=6, use_the_sun=True)
+    before_dirs = sorted(p.name for p in flat_dir.iterdir())
+    assert "the_sun" in before_dirs and "sun" not in before_dirs
+
+    inspection = inspect_dataset(flat_dir, seed=42, allow_synthetic_fallback=False)
+    assert inspection.available is True
+    assert inspection.dataset_source == "flat_folder"
+    assert inspection.classes == list(CLASS_IDS)
+    assert inspection.summary is not None
+    assert inspection.summary["total_images"] == 60
+    assert inspection.summary["splits"] == {"train": 40, "val": 10, "test": 10}
+    assert inspection.summary["balance_status"] == "balanced"
+    assert len(inspection.summary["preprocessing_steps"]) == 5
+    examples = inspection.summary["augmentation_examples"]
+    assert 1 <= len(examples) <= 4
+    first_thumb = examples[0]["original"]
+    img = Image.open(io.BytesIO(base64.b64decode(first_thumb["base64"])))
+    assert img.format == "PNG" and img.size == (96, 96)
+
+    # Confirm source dataset was never modified.
+    assert sorted(p.name for p in flat_dir.iterdir()) == before_dirs
+    assert not (flat_dir / "train").exists()
+
+
+def test_default_repo_dataset_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SOLARIA_DATA_DIR", raising=False)
+    discovered = discover_default_data_dir()
+    repo_dataset = Path(__file__).parents[1] / "TrainingDataset"
+    if repo_dataset.is_dir():
+        assert discovered == repo_dataset
+    else:
+        assert discovered is None
+
+
+def test_training_routes_require_auth_and_validate_inputs(tmp_path: Path) -> None:
+    with running_training_service(data_dir=tmp_path / "none", runs_dir=tmp_path / "runs") as server:
+        for method, path in (
+            ("GET", "/v1/training/status"),
+            ("GET", "/v1/training/dataset"),
+            ("GET", "/v1/training/runs"),
+            ("GET", "/v1/training/runs/abc"),
+            ("POST", "/v1/training/start"),
+            ("POST", "/v1/training/cancel"),
+        ):
+            status, headers, payload = api_request(
+                server, method, path, token="wrong-token"
+            )
+            assert status == 401
+            assert headers["cache-control"] == "no-store"
+            assert payload["reason_code"] == "UNAUTHORIZED"
+
+        # Invalid run_id formats rejected with 400
+        for bad_id in ("bad.id", "bad$id", "a" * 65, "../secret"):
+            status, _, payload = api_request(server, "GET", f"/v1/training/runs/{bad_id}")
+            assert status == 400 and payload["reason_code"] == "INPUT_INVALID"
+
+        # Missing valid run_id returns 404
+        status, _, payload = api_request(server, "GET", "/v1/training/runs/missing_run_1")
+        assert status == 404 and payload["reason_code"] == "NOT_FOUND"
+
+        # Reject unknown keys (e.g. filesystem paths) and invalid field types
+        for bad_body in (
+            {"data_dir": "/etc"},
+            {"runs_dir": "/tmp"},
+            {"epochs": True},
+            {"epochs": 0},
+            {"epochs": 31},
+            {"warmup_epochs": 5, "epochs": 3},
+            {"backbone": "vgg16"},
+            {"mode": "invalid"},
+        ):
+            status, _, payload = api_request(server, "POST", "/v1/training/start", bad_body)
+            assert status == 400 and payload["reason_code"] == "INPUT_INVALID"
+
+        # Reject oversized POST body (>4096 bytes)
+        oversized = b'{"mode":"demo","pad":"' + (b"x" * 4100) + b'"}'
+        status, _, payload = api_request(
+            server,
+            "POST",
+            "/v1/training/start",
+            oversized,
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 413 and payload["reason_code"] == "INPUT_TOO_LARGE"
+
+        # Cancel when idle returns 409 TRAINING_NOT_ACTIVE
+        status, _, payload = api_request(server, "POST", "/v1/training/cancel", {})
+        assert status == 409 and payload["reason_code"] == "TRAINING_NOT_ACTIVE"
+
+
+def test_demo_training_end_to_end_with_flat_dataset(tmp_path: Path) -> None:
+    flat_dir = tmp_path / "flat"
+    runs_dir = tmp_path / "runs"
+    _make_flat_dataset(flat_dir, per_class=6, use_the_sun=True)
+
+    with running_training_service(data_dir=flat_dir, runs_dir=runs_dir) as server:
+        ds_status, _, ds = api_request(server, "GET", "/v1/training/dataset")
+        assert ds_status == 200
+        assert ds["available"] is True
+        assert ds["dataset_source"] == "flat_folder"
+
+        start_status, start_headers, start_payload = api_request(
+            server,
+            "POST",
+            "/v1/training/start",
+            {"mode": "demo", "epochs": 3, "warmup_epochs": 1, "step_delay_ms": 0},
+        )
+        assert start_status == 200
+        assert start_headers["cache-control"] == "no-store"
+        run_id = start_payload["run"]["run_id"]
+        assert start_payload["status"]["run_id"] == run_id
+
+        final_status = _wait_until_terminal(server)
+        assert final_status["state"] == "completed"
+        assert final_status["phase"] == "completed"
+        assert final_status["epoch"] == 3
+        assert final_status["total_epochs"] == 3
+        assert final_status["progress"] == 1.0
+        assert final_status["model_ready"] is False
+        assert final_status["val_accuracy"] is not None
+
+        detail_status, _, detail = api_request(server, "GET", f"/v1/training/runs/{run_id}")
+        assert detail_status == 200
+        run_doc = detail["run"]
+        _training_validator().validate(run_doc)
+        assert len(run_doc["tracked_samples"]) == 10
+        assert len(run_doc["epochs"]) == 3
+        assert all(len(ep["sample_predictions"]) == 10 for ep in run_doc["epochs"])
+        eval_doc = run_doc["latest_evaluation"]
+        assert eval_doc is not None
+        assert len(eval_doc["confusion_matrix"]) == 10
+        assert all(len(row) == 10 for row in eval_doc["confusion_matrix"])
+        assert len(eval_doc["per_class"]) == 10
+
+        runs_status, _, runs_list = api_request(server, "GET", "/v1/training/runs")
+        assert runs_status == 200
+        assert len(runs_list["runs"]) == 1
+        assert runs_list["runs"][0]["run_id"] == run_id
+        assert (runs_dir / run_id / "training_run.json").is_file()
+
+
+def test_demo_synthetic_fallback_active_lock_cancel_and_nonblocking_classify(
+    tmp_path: Path,
+) -> None:
+    with running_training_service(
+        data_dir=tmp_path / "missing", runs_dir=tmp_path / "runs"
+    ) as server:
+        start_status, _, start_payload = api_request(
+            server,
+            "POST",
+            "/v1/training/start",
+            {"mode": "demo", "epochs": 6, "warmup_epochs": 1, "step_delay_ms": 250},
+        )
+        assert start_status == 200
+        assert start_payload["run"]["environment"]["dataset_source"] == "synthetic_demo"
+
+        # Starting a second run while active must fail with 409 TRAINING_ACTIVE
+        dup_status, _, dup_payload = api_request(
+            server,
+            "POST",
+            "/v1/training/start",
+            {"mode": "demo", "epochs": 2, "step_delay_ms": 0},
+        )
+        assert dup_status == 409 and dup_payload["reason_code"] == "TRAINING_ACTIVE"
+
+        # Inference endpoint remains responsive during active training
+        img_buf = io.BytesIO()
+        img = Image.new("RGB", (320, 240), "white")
+        ImageDraw.Draw(img).ellipse((80, 40, 240, 200), outline="black", width=6)
+        img.save(img_buf, format="PNG")
+        cls_status, _, cls_payload = api_request(
+            server,
+            "POST",
+            "/v1/classify",
+            img_buf.getvalue(),
+            validate_schema=False,
+            headers={"X-Request-ID": "concurrent-scan-1", "Content-Type": "image/png"},
+        )
+        assert cls_status == 200 and cls_payload["accepted"] is True
+
+        # Cancel with empty body
+        cancel_status, _, cancel_payload = api_request(
+            server, "POST", "/v1/training/cancel", b""
+        )
+        assert cancel_status == 200
+        assert cancel_payload["api_version"] == "api_v1"
+
+        final_status = _wait_until_terminal(server)
+        assert final_status["state"] == "cancelled"
+
+
+def test_real_mode_unavailable_when_torch_or_dataset_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import solaria_classifier.training_manager as tm
+
+    monkeypatch.setattr(tm, "is_torch_available", lambda: False)
+    with running_training_service(data_dir=tmp_path / "none", runs_dir=tmp_path / "runs") as server:
+        status, _, payload = api_request(
+            server, "POST", "/v1/training/start", {"mode": "real", "epochs": 2}
+        )
+        assert status == 409 and payload["reason_code"] == "TRAINING_UNAVAILABLE"
+
+
+def test_real_pytorch_training_over_http(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    data_dir = tmp_path / "prepared"
+    runs_dir = tmp_path / "runs"
+    _make_prepared_dataset(data_dir, {"train": 2, "val": 1, "test": 1})
+
+    with running_training_service(data_dir=data_dir, runs_dir=runs_dir) as server:
+        status, _, payload = api_request(
+            server,
+            "POST",
+            "/v1/training/start",
+            {
+                "mode": "real",
+                "epochs": 2,
+                "warmup_epochs": 1,
+                "batch_size": 4,
+                "backbone": "mobilenet_v3_small",
+                "seed": 7,
+            },
+        )
+        assert status == 200
+        run_id = payload["run"]["run_id"]
+        final_status = _wait_until_terminal(server, timeout_s=60.0)
+        assert final_status["state"] == "completed"
+        assert final_status["model_ready"] is True
+        run_dir = runs_dir / run_id
+        assert (run_dir / "best.pt").is_file()
+        assert (run_dir / "resolved_config.json").is_file()
+        assert (run_dir / "metrics.json").is_file()
+        assert (run_dir / "training_run.json").is_file()
+
+        metrics_json = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+        assert "val_loss" in metrics_json
+
+        _, _, detail = api_request(server, "GET", f"/v1/training/runs/{run_id}")
+        _training_validator().validate(detail["run"])
+        assert detail["run"]["model_ready"] is True
+        assert len(detail["run"]["epochs"]) == 2

@@ -375,4 +375,38 @@ public final class UiLayoutMetrics {
 			return new MenuLayout(panel, closeBtn, chip, subWell, List.copyOf(btns), tight);
 		}
 	}
+
+	public record TrainingHudLayout(
+		Rect panel,
+		Rect progressBar,
+		int dotX,
+		int dotY,
+		int textX,
+		int headerY,
+		int detailY
+	) {
+		public static TrainingHudLayout compute(int screenW, int screenH, boolean running, boolean hasMobEffects) {
+			return compute(screenW, screenH, running, hasMobEffects ? 1 : 0);
+		}
+
+		public static TrainingHudLayout compute(int screenW, int screenH, boolean running, int mobEffectRows) {
+			int margin = 6;
+			int maxW = Math.max(120, screenW - margin * 2);
+			int w = Math.min(maxW, Math.max(156, Math.min(184, screenW / 4)));
+			int h = running ? 34 : 24;
+			int clampedRows = Math.max(0, Math.min(2, mobEffectRows));
+			int mobEffectsOffset = clampedRows == 0 ? 0 : (clampedRows == 1 ? 28 : 54);
+			int x = Math.max(margin, screenW - w - margin);
+			int maxY = Math.max(margin, screenH - h - margin);
+			int y = Math.min(maxY, margin + mobEffectsOffset);
+			Rect panel = new Rect(x, y, w, h);
+			int dotX = x + 6;
+			int headerY = running ? y + 5 : y + 4;
+			int dotY = headerY + 2;
+			int textX = x + 13;
+			int detailY = running ? y + 16 : y + 13;
+			Rect bar = running ? new Rect(x + 6, y + 26, w - 12, 4) : null;
+			return new TrainingHudLayout(panel, bar, dotX, dotY, textX, headerY, detailY);
+		}
+	}
 }

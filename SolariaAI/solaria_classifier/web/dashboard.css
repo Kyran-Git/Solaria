@@ -128,6 +128,141 @@ summary {
   line-height: 1.4;
 }
 
+.masthead-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.training-header-badge.is-running {
+  background: var(--solaria-phase-active-bg);
+  color: var(--solaria-phase-active-ink);
+  border-color: var(--solaria-phase-active-border);
+}
+
+.training-header-badge.is-running::before {
+  background: var(--solaria-dot-info);
+}
+
+.training-header-badge.is-ok {
+  background: var(--solaria-badge-ok-bg);
+  color: var(--solaria-badge-ok-ink);
+  border-color: var(--solaria-badge-ok-border);
+}
+
+.training-header-badge.is-ok::before {
+  background: var(--solaria-dot-ok);
+}
+
+.training-header-badge.is-warn {
+  background: var(--solaria-notice-warn-bg);
+  color: var(--solaria-notice-warn-ink);
+  border-color: var(--solaria-notice-warn-border);
+}
+
+.training-header-badge.is-warn::before {
+  background: var(--solaria-notice-warn-border);
+}
+
+.training-header-badge.is-err {
+  background: var(--solaria-notice-err-bg);
+  color: var(--solaria-notice-err-ink);
+  border-color: var(--solaria-notice-err-border);
+}
+
+.training-header-badge.is-err::before {
+  background: var(--solaria-notice-err-border);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Ceramic workspace tab bar */
+.workspace-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-bottom: var(--solaria-space-md);
+  padding: 5px;
+  background: var(--solaria-panel-bg);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-panel);
+  box-shadow:
+    inset 1px 1px 0 var(--solaria-bevel-hi),
+    inset -1px -1px 0 var(--solaria-bevel-sh);
+}
+
+.workspace-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border: 1px solid var(--solaria-well-sh);
+  border-radius: var(--solaria-radius-control);
+  background: var(--solaria-well-light);
+  color: var(--solaria-ink);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow:
+    inset 1px 1px 0 var(--solaria-well-rim),
+    inset -1px -1px 0 var(--solaria-well-sh);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.workspace-tab:hover:not([aria-selected="true"]) {
+  background: var(--solaria-row-hover);
+  border-color: var(--solaria-panel-outline);
+}
+
+.workspace-tab[aria-selected="true"] {
+  background: linear-gradient(180deg, var(--solaria-cta-top), var(--solaria-cta-bot));
+  color: var(--solaria-cta-ink);
+  border-color: var(--solaria-cta-border);
+  box-shadow:
+    inset 0 1px 0 var(--solaria-cta-hi),
+    inset 0 -2px 0 var(--solaria-cta-lip);
+}
+
+.tab-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--solaria-radius-control);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--solaria-phase-active-bg);
+  color: var(--solaria-phase-active-ink);
+  border: 1px solid var(--solaria-phase-active-border);
+}
+
+.tab-status-badge.is-ok {
+  background: var(--solaria-badge-ok-bg);
+  color: var(--solaria-badge-ok-ink);
+  border-color: var(--solaria-badge-ok-border);
+}
+
+.tab-status-badge.is-warn {
+  background: var(--solaria-notice-warn-bg);
+  color: var(--solaria-notice-warn-ink);
+  border-color: var(--solaria-notice-warn-border);
+}
+
+.tab-status-badge.is-err {
+  background: var(--solaria-notice-err-bg);
+  color: var(--solaria-notice-err-ink);
+  border-color: var(--solaria-notice-err-border);
+}
+
 /* Status pills */
 .badge {
   display: inline-flex;
