@@ -94,18 +94,27 @@
   --solaria-notice-err-ink: #6E161E;
   --solaria-notice-err-border: #B84A54;
 
+  /* Flat card & surface tokens built from existing ceramic hues */
+  --solaria-card-bg: #EEF1F8;
+  --solaria-card-border: #C4CAD8;
+  --solaria-stage-bg: #DCE0EC;
+
   /* Focus, typography, radii & spacing */
   --solaria-focus-on-dark: #7CE5F7;
   --solaria-focus-on-light: #0B6A82;
-  --solaria-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --solaria-font-sans: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --solaria-font-mono: ui-monospace, "Cascadia Mono", "Consolas", monospace;
-  --solaria-radius-panel: 4px;
-  --solaria-radius-control: 3px;
+  --solaria-radius-panel: 8px;
+  --solaria-radius-card: 8px;
+  --solaria-radius-control: 6px;
+  --solaria-radius-btn: 6px;
   --solaria-radius-pill: 999px;
   --solaria-space-xs: 6px;
   --solaria-space-sm: 10px;
   --solaria-space-md: 16px;
-  --solaria-space-lg: 22px;
+  --solaria-space-gap: 20px;
+  --solaria-space-lg: 24px;
+  --solaria-space-card: 24px;
   --solaria-space-xl: 32px;
 
   /* Training phase & status badges (WCAG AA >= 4.5:1) */
