@@ -2,22 +2,28 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import random
 import shutil
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageEnhance
 
 torch = pytest.importorskip("torch")
+from torchvision import transforms
 
 from solaria_classifier import train as train_module
 from solaria_classifier.config import SPLIT_RATIOS, AugmentationConfig, TrainConfig
 from solaria_classifier.data import (
+    IMAGENET_MEAN,
+    IMAGENET_STD,
     DatasetBundle,
     _prepare_split_assignment,
+    _transform,
     build_datasets,
     prepare_dataset_from_manifest,
     test_loader,
@@ -336,3 +342,204 @@ def test_prepare_dataset_warns_on_cross_split_duplicate_images(tmp_path: Path) -
         "exact duplicate leakage" in msg and "between train and test splits" in msg
         for msg in messages
     ), messages
+
+
+def _pencil_sketch_with_desk_border(variant: str, size: tuple[int, int] = (240, 320)) -> Image.Image:
+    """Render distinct thin pencil sketches on white paper with a shared dark desk margin."""
+    width, height = size
+    img = Image.new("RGB", (width, height), (238, 238, 238))
+    draw = ImageDraw.Draw(img)
+    # Shared dark desk margin at top/left, which previously caused 8x8 aHash collisions.
+    draw.rectangle((0, 0, width, int(height * 0.14)), fill=(35, 35, 35))
+    draw.rectangle((0, 0, int(width * 0.08), height), fill=(35, 35, 35))
+
+    cx, cy = int(width * 0.54), int(height * 0.56)
+    r = int(min(width, height) * 0.25)
+    ink = (55, 55, 55)
+    if variant == "circle_continents":
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=ink, width=2)
+        draw.line([(cx - 35, cy - 10), (cx - 5, cy - 25), (cx + 15, cy), (cx - 10, cy + 25)], fill=ink, width=2)
+    elif variant == "ringed":
+        draw.ellipse((cx - r + 10, cy - r + 10, cx + r - 10, cy + r - 10), outline=ink, width=2)
+        draw.arc((cx - r - 28, cy - 16, cx + r + 28, cy + 16), start=0, end=360, fill=ink, width=2)
+    elif variant == "rays":
+        draw.ellipse((cx - r + 12, cy - r + 12, cx + r - 12, cy + r - 12), outline=ink, width=2)
+        for angle_deg in range(0, 360, 45):
+            rad = math.radians(angle_deg)
+            draw.line(
+                [
+                    (cx + (r - 6) * math.cos(rad), cy + (r - 6) * math.sin(rad)),
+                    (cx + (r + 22) * math.cos(rad), cy + (r + 22) * math.sin(rad)),
+                ],
+                fill=ink,
+                width=2,
+            )
+    elif variant == "craters":
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=ink, width=2)
+        for dx, dy, cr in ((-24, -18, 9), (18, -22, 7), (-10, 22, 11), (24, 14, 8)):
+            draw.ellipse((cx + dx - cr, cy + dy - cr, cx + dx + cr, cy + dy + cr), outline=ink, width=2)
+    else:
+        raise ValueError(f"Unknown sketch variant: {variant}")
+    return img
+
+
+def test_sketch_perceptual_signature_no_false_positives_on_similar_paper_borders(
+    tmp_path: Path,
+) -> None:
+    _pencil_sketch_with_desk_border("circle_continents").save(
+        _ensure_dir(tmp_path / "train" / "earth") / "tr_earth.jpg", quality=92
+    )
+    _pencil_sketch_with_desk_border("ringed").save(
+        _ensure_dir(tmp_path / "train" / "saturn") / "tr_saturn.jpg", quality=92
+    )
+    _pencil_sketch_with_desk_border("rays").save(
+        _ensure_dir(tmp_path / "val" / "earth") / "va_earth.jpg", quality=92
+    )
+    _pencil_sketch_with_desk_border("craters").save(
+        _ensure_dir(tmp_path / "val" / "saturn") / "va_saturn.jpg", quality=92
+    )
+    shifted = _pencil_sketch_with_desk_border("rays")
+    ImageDraw.Draw(shifted).ellipse((110, 140, 150, 180), outline=(55, 55, 55), width=3)
+    shifted.save(_ensure_dir(tmp_path / "test" / "earth") / "te_earth.jpg", quality=92)
+    extra = _pencil_sketch_with_desk_border("ringed")
+    ImageDraw.Draw(extra).line([(70, 90), (190, 240)], fill=(55, 55, 55), width=3)
+    extra.save(_ensure_dir(tmp_path / "test" / "saturn") / "te_saturn.jpg", quality=92)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        build_datasets(tmp_path, AugmentationConfig(image_size=32))
+
+    dup_warnings = [
+        str(w.message)
+        for w in caught
+        if "duplicate" in str(w.message).lower() or "leakage" in str(w.message).lower()
+    ]
+    assert dup_warnings == []
+
+
+def _ensure_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def test_perceptual_signature_catches_reencoded_near_duplicates_and_respects_exif(
+    tmp_path: Path,
+) -> None:
+    _write_clean_three_split_dataset(tmp_path, splits=("train", "val", "test"), per_class=1)
+    sketch = _pencil_sketch_with_desk_border("ringed")
+    sketch.save(tmp_path / "train" / "earth" / "sketch_orig.png")
+    # Brightness-jittered + JPEG-recompressed version in val should still be flagged.
+    recompressed = ImageEnhance.Brightness(sketch).enhance(1.12)
+    recompressed.save(tmp_path / "val" / "earth" / "sketch_reencoded.jpg", format="JPEG", quality=75)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        build_datasets(tmp_path, AugmentationConfig(image_size=32))
+
+    messages = [str(w.message) for w in caught]
+    assert any(
+        "near-duplicate leakage" in msg and "between train and val splits" in msg
+        for msg in messages
+    ), messages
+
+    # Now verify EXIF orientation tag 6 (90 deg CW) is respected: an upright copy matches.
+    exif_dir = tmp_path / "exif_case"
+    _write_clean_three_split_dataset(exif_dir, splits=("train", "val", "test"), per_class=1)
+    upright = _pencil_sketch_with_desk_border("craters", size=(240, 320))
+    upright.save(exif_dir / "train" / "mars" / "upright.png")
+    rotated_raw = upright.rotate(90, expand=True)
+    exif = rotated_raw.getexif()
+    exif[274] = 6
+    rotated_raw.save(exif_dir / "test" / "mars" / "exif_rotated.jpg", format="JPEG", exif=exif)
+
+    with warnings.catch_warnings(record=True) as exif_caught:
+        warnings.simplefilter("always")
+        build_datasets(exif_dir, AugmentationConfig(image_size=32))
+
+    exif_messages = [str(w.message) for w in exif_caught]
+    assert any(
+        "near-duplicate leakage" in msg and "between train and test splits" in msg
+        for msg in exif_messages
+    ), exif_messages
+
+
+def test_sketch_friendly_training_transforms_and_eval_parity(tmp_path: Path) -> None:
+    train_tf = _transform(
+        train=True,
+        size=64,
+        grayscale=False,
+        rotation=12.0,
+        scale_jitter=(0.85, 1.15),
+        noise_std=0.0,
+        line_thickness=0.0,
+        brightness_jitter=0.15,
+        contrast_jitter=0.15,
+        random_grayscale_prob=0.15,
+        translate=(0.06, 0.06),
+    )
+    affine = next(op for op in train_tf.transforms if isinstance(op, transforms.RandomAffine))
+    assert tuple(affine.fill) == (245, 245, 245)
+    assert affine.translate == (0.06, 0.06)
+    assert affine.interpolation == transforms.InterpolationMode.BILINEAR
+
+    jitter = next(op for op in train_tf.transforms if isinstance(op, transforms.ColorJitter))
+    assert jitter.brightness == (0.85, 1.15)
+    assert jitter.contrast == (0.85, 1.15)
+
+    rgray = next(op for op in train_tf.transforms if isinstance(op, transforms.RandomGrayscale))
+    assert rgray.p == pytest.approx(0.15)
+
+    # Rotating a pure-white paper image must not introduce black (0,0,0) border triangles.
+    white_paper = Image.new("RGB", (64, 64), (255, 255, 255))
+    mean = torch.tensor(IMAGENET_MEAN).view(3, 1, 1)
+    std = torch.tensor(IMAGENET_STD).view(3, 1, 1)
+    torch.manual_seed(0)
+    for _ in range(5):
+        out = (train_tf(white_paper) * std + mean).clamp(0.0, 1.0)
+        assert float(out.min()) > 0.7
+
+    # When grayscale=True, deterministic 3-channel Grayscale replaces RandomGrayscale.
+    gray_tf = _transform(
+        train=True,
+        size=64,
+        grayscale=True,
+        rotation=12.0,
+        scale_jitter=(0.85, 1.15),
+        noise_std=0.0,
+        line_thickness=0.0,
+    )
+    assert not any(isinstance(op, transforms.RandomGrayscale) for op in gray_tf.transforms)
+    assert any(isinstance(op, transforms.Grayscale) for op in gray_tf.transforms)
+
+    # Eval transform stays deterministic and aligned with inference.py / export.py bilinear resize.
+    eval_tf = _transform(
+        train=False,
+        size=64,
+        grayscale=False,
+        rotation=12.0,
+        scale_jitter=(0.85, 1.15),
+        noise_std=0.02,
+        line_thickness=0.2,
+        brightness_jitter=0.15,
+        contrast_jitter=0.15,
+    )
+    assert not any(
+        isinstance(op, (transforms.RandomAffine, transforms.ColorJitter, transforms.RandomGrayscale))
+        for op in eval_tf.transforms
+    )
+    resize = next(op for op in eval_tf.transforms if isinstance(op, transforms.Resize))
+    assert resize.size == (64, 64)
+    assert resize.interpolation == transforms.InterpolationMode.BILINEAR
+
+    # build_datasets safely uses getattr defaults on legacy AugmentationConfig-like objects.
+    _write_clean_three_split_dataset(tmp_path, splits=("train", "val", "test"), per_class=1)
+    minimal_aug = SimpleNamespace(
+        image_size=32,
+        rotation=10.0,
+        scale_jitter=(0.9, 1.1),
+        noise_std=0.0,
+        line_thickness=0.0,
+    )
+    bundle = build_datasets(tmp_path, minimal_aug)
+    sample_tensor, _ = bundle.train[0]
+    assert sample_tensor.shape == (3, 32, 32)
