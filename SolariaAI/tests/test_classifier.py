@@ -11,7 +11,12 @@ from solaria_classifier.config import AugmentationConfig, TrainConfig
 from solaria_classifier.data import IMAGENET_MEAN, IMAGENET_STD, build_datasets, check_class_set
 from solaria_classifier.export import check_onnx_parity, export_onnx
 from solaria_classifier.inference import OnnxClassifier
-from solaria_classifier.model import create_backbone, set_backbone_frozen
+from solaria_classifier.model import (
+    create_backbone,
+    get_classifier_head,
+    set_backbone_frozen,
+    set_training_mode,
+)
 from solaria_classifier.utils import confusion_matrix, save_checkpoint, seed_everything
 
 
@@ -70,7 +75,10 @@ def test_confusion_matrix_and_seed() -> None:
 def test_default_backbone_is_mobilenet_v3_small(monkeypatch: pytest.MonkeyPatch) -> None:
     from solaria_classifier import cli, train
 
-    assert TrainConfig(data_dir=".").backbone == "mobilenet_v3_small"
+    default_cfg = TrainConfig(data_dir=".")
+    assert default_cfg.backbone == "mobilenet_v3_small"
+    assert default_cfg.pretrained is True
+    assert default_cfg.grayscale is False
 
     captured: list[TrainConfig] = []
     monkeypatch.setattr(train, "train", captured.append)
@@ -78,6 +86,37 @@ def test_default_backbone_is_mobilenet_v3_small(monkeypatch: pytest.MonkeyPatch)
     cli.main()
     assert len(captured) == 1
     assert captured[0].backbone == "mobilenet_v3_small"
+    assert captured[0].pretrained is True
+
+
+def test_cli_train_no_pretrained_and_hyperparameter_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    from solaria_classifier import cli, train
+
+    captured: list[TrainConfig] = []
+    monkeypatch.setattr(train, "train", captured.append)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "solaria-classifier",
+            "train",
+            "some-dir",
+            "--no-pretrained",
+            "--learning-rate",
+            "0.002",
+            "--fine-tune-learning-rate",
+            "0.0002",
+            "--warmup-epochs",
+            "3",
+            "--grayscale",
+        ],
+    )
+    cli.main()
+    assert len(captured) == 1
+    assert captured[0].pretrained is False
+    assert captured[0].learning_rate == pytest.approx(0.002)
+    assert captured[0].fine_tune_learning_rate == pytest.approx(0.0002)
+    assert captured[0].warmup_epochs == 3
+    assert captured[0].grayscale is True
 
 
 @pytest.mark.parametrize(
@@ -125,6 +164,170 @@ def test_set_backbone_frozen_and_unfrozen(name: str) -> None:
 
     set_backbone_frozen(model, False)
     assert all(p.requires_grad for p in model.parameters())
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["mobilenet_v3_small", "mobilenet_v3_large", "resnet18", "efficientnet_b0"],
+)
+def test_warmup_keeps_frozen_backbone_batchnorm_in_eval_mode(name: str) -> None:
+    model = create_backbone(name, 10, pretrained=False)
+    set_backbone_frozen(model, True)
+    set_training_mode(model, backbone_frozen=True)
+
+    bn_layers = [m for m in model.modules() if isinstance(m, torch.nn.BatchNorm2d)]
+    assert bn_layers
+    assert all(not bn.training for bn in bn_layers)
+    head = get_classifier_head(model)
+    assert head is not None and head.training is True
+
+    before = [
+        (bn.running_mean.clone(), bn.running_var.clone())
+        for bn in bn_layers
+        if bn.running_mean is not None and bn.running_var is not None
+    ]
+    _ = model(torch.randn(2, 3, 64, 64))
+    after = [
+        (bn.running_mean.clone(), bn.running_var.clone())
+        for bn in bn_layers
+        if bn.running_mean is not None and bn.running_var is not None
+    ]
+    for (m0, v0), (m1, v1) in zip(before, after):
+        assert torch.equal(m0, m1)
+        assert torch.equal(v0, v1)
+
+    set_backbone_frozen(model, False)
+    set_training_mode(model, backbone_frozen=False)
+    assert all(bn.training for bn in bn_layers)
+
+
+def test_train_cosine_schedule_and_val_loss_tie_breaking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solaria_classifier import train as train_module
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    for split in ("train", "val", "test"):
+        for label, color in (("earth", (20, 90, 220)), ("mars", (210, 60, 40))):
+            directory = data_dir / split / label
+            directory.mkdir(parents=True)
+            for idx in range(2):
+                Image.new("RGB", (32, 32), color).save(directory / f"{idx}.png")
+
+    scripted = iter(
+        [
+            (0.5, 1.5),  # epoch 1 (warmup) -> best
+            (0.5, 1.8),  # epoch 2 (warmup) -> tie, worse loss -> not best
+            (0.5, 1.1),  # epoch 3 (fine_tuning) -> tie, better loss -> best
+            (0.5, 1.2),  # epoch 4 (fine_tuning) -> tie, worse loss -> not best
+            (0.75, 0.9),  # epoch 5 (fine_tuning) -> higher acc -> best
+        ]
+    )
+
+    def _fake_evaluate(model, loader, classes, device, *, criterion=None, include_predictions=False):
+        acc, val_loss = next(scripted)
+        sample_details = [
+            {
+                "index": idx,
+                "true_index": idx % len(classes),
+                "true_label": classes[idx % len(classes)],
+                "predicted_index": idx % len(classes),
+                "predicted_label": classes[idx % len(classes)],
+                "confidence": 0.8,
+                "correct": True,
+                "top3": [{"label": c, "confidence": 0.5} for c in classes[:2]],
+            }
+            for idx in range(len(loader.dataset))
+        ]
+        payload: dict[str, object] = {
+            "accuracy": acc,
+            "val_loss": val_loss,
+            "per_class_accuracy": {c: acc for c in classes},
+            "per_class_precision": {c: acc for c in classes},
+            "per_class_recall": {c: acc for c in classes},
+            "per_class_f1": {c: acc for c in classes},
+            "macro_f1": acc,
+            "coverage_vs_accuracy": [],
+            "confusion_matrix": [[1, 0], [0, 1]],
+        }
+        if include_predictions:
+            payload["sample_details"] = sample_details
+        return payload
+
+    monkeypatch.setattr(train_module, "evaluate", _fake_evaluate)
+
+    config = TrainConfig(
+        data_dir=str(data_dir),
+        output_dir=str(out_dir),
+        backbone="mobilenet_v3_small",
+        epochs=5,
+        warmup_epochs=2,
+        batch_size=2,
+        learning_rate=1e-3,
+        fine_tune_learning_rate=1e-4,
+        pretrained=False,
+        augmentation=AugmentationConfig(image_size=32),
+    )
+    ckpt = train_module.train(config)
+    assert ckpt.is_file()
+
+    run_doc = json.loads((out_dir / "training_run.json").read_text(encoding="utf-8"))
+    epochs = run_doc["epochs"]
+    assert [ep["is_best"] for ep in epochs] == [True, False, True, False, True]
+    assert run_doc["best_epoch"] == 5
+    assert epochs[0]["learning_rate"] == pytest.approx(1e-3)
+    assert epochs[1]["learning_rate"] == pytest.approx(1e-3)
+    ft_lrs = [ep["learning_rate"] for ep in epochs[2:]]
+    assert ft_lrs[0] == pytest.approx(1e-4)
+    assert ft_lrs[0] > ft_lrs[1] > ft_lrs[2] > 0
+
+
+def test_train_falls_back_gracefully_when_pretrained_download_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solaria_classifier import train as train_module
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    for split in ("train", "val", "test"):
+        for label, color in (("earth", (20, 90, 220)), ("mars", (210, 60, 40))):
+            directory = data_dir / split / label
+            directory.mkdir(parents=True)
+            for idx in range(2):
+                Image.new("RGB", (32, 32), color).save(directory / f"{idx}.png")
+
+    calls: list[bool] = []
+
+    def _offline_backbone(name: str, num_classes: int, pretrained: bool = True):
+        calls.append(pretrained)
+        if pretrained:
+            raise OSError("Simulated offline network error")
+        return create_backbone(name, num_classes, pretrained=False)
+
+    monkeypatch.setattr(train_module, "create_backbone", _offline_backbone)
+
+    config = TrainConfig(
+        data_dir=str(data_dir),
+        output_dir=str(out_dir),
+        backbone="mobilenet_v3_small",
+        epochs=1,
+        warmup_epochs=0,
+        batch_size=2,
+        pretrained=True,
+        augmentation=AugmentationConfig(image_size=32),
+    )
+    ckpt = train_module.train(config)
+    assert ckpt.is_file()
+    assert calls == [True, False]
+
+    resolved = json.loads((out_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    assert resolved["pretrained"] is False
+
+    run_doc = json.loads((out_dir / "training_run.json").read_text(encoding="utf-8"))
+    assert run_doc["config"]["pretrained"] is False
+    warnings_list = run_doc["environment"]["dataset_warnings"]
+    assert any("pretrained" in msg.lower() for msg in warnings_list), warnings_list
 
 
 @pytest.mark.parametrize(

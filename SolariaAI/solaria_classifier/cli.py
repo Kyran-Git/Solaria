@@ -12,9 +12,19 @@ def main() -> None:
     t.add_argument("data_dir")
     t.add_argument("--output-dir", default="runs")
     t.add_argument("--epochs", type=int, default=10)
-    t.add_argument("--batch-size", type=int, default=32)
+    t.add_argument("--batch-size", type=int, default=8)
     t.add_argument("--backbone", default="mobilenet_v3_small")
+    t.add_argument("--learning-rate", type=float, default=1e-3)
+    t.add_argument("--fine-tune-learning-rate", type=float, default=1e-4)
+    t.add_argument("--warmup-epochs", type=int, default=2)
     t.add_argument("--seed", type=int, default=42)
+    t.add_argument("--grayscale", action="store_true", default=False)
+    t.add_argument(
+        "--pretrained",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use pretrained ImageNet weights for transfer learning (default: enabled).",
+    )
     e = sub.add_parser("export")
     e.add_argument(
         "checkpoint",
@@ -74,7 +84,12 @@ def main() -> None:
                 epochs=args.epochs,
                 batch_size=args.batch_size,
                 backbone=args.backbone,
+                learning_rate=args.learning_rate,
+                fine_tune_learning_rate=args.fine_tune_learning_rate,
+                warmup_epochs=args.warmup_epochs,
                 seed=args.seed,
+                grayscale=args.grayscale,
+                pretrained=args.pretrained,
             )
         )
     elif args.command == "export":
