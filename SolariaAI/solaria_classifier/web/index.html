@@ -207,6 +207,7 @@
             <div class="verdict-pill-row">
               <span id="verdict-status-pill" class="verdict-pill is-neutral">Not connected</span>
               <span id="training-mode-badge" class="badge training-pill" hidden></span>
+              <span id="training-pretrained-badge" class="badge training-pill" hidden></span>
               <span id="training-ready-badge" class="badge training-pill" hidden></span>
             </div>
 
@@ -230,6 +231,7 @@
             <p id="verdict-advice" class="verdict-advice">Open the connection details.</p>
             <p id="train-not-improving-banner" class="notice warning" role="status" hidden></p>
             <p id="train-demo-banner" class="notice warning" hidden></p>
+            <p id="train-warnings-banner" class="notice warning" role="status" hidden></p>
             <p id="train-error-banner" class="notice error" role="alert" hidden></p>
 
             <div class="verdict-actions">
@@ -297,6 +299,13 @@
                     <label for="train-seed">Random seed</label>
                     <input id="train-seed" type="number" min="0" max="999999" value="42" disabled>
                   </div>
+                </div>
+                <div class="advanced-toggle-row">
+                  <label class="advanced-checkbox-label" for="train-pretrained">
+                    <input type="checkbox" id="train-pretrained" aria-describedby="train-pretrained-note" checked disabled>
+                    <span>Pretrained weights (transfer learning)</span>
+                  </label>
+                  <p id="train-pretrained-note" class="muted small advanced-helper">Uses ImageNet knowledge so the AI learns faster from small classroom drawing sets (Real PyTorch only).</p>
                 </div>
               </details>
             </form>
@@ -502,6 +511,7 @@
             <div><dt>Seed</dt><dd id="dev-hp-seed">—</dd></div>
             <div><dt>Image size</dt><dd id="dev-hp-imgsize">—</dd></div>
             <div><dt>Grayscale</dt><dd id="dev-hp-gray">—</dd></div>
+            <div><dt>Pretrained</dt><dd id="dev-hp-pretrained">—</dd></div>
           </dl>
           <ul id="dev-warnings-list" class="warnings-list well">
             <li>No dataset warnings.</li>
