@@ -246,6 +246,7 @@ def train(
 
     eval_classes = _canonical_eval_classes(list(bundle.classes))
     fine_tune_epochs = max(0, resolved_config.epochs - resolved_config.warmup_epochs)
+    freeze_bn = effective_pretrained and resolved_config.batch_size <= 16
 
     def persist(event_name: str) -> None:
         run_doc["duration_seconds"] = round(time.monotonic() - started_mono, 3)
@@ -272,7 +273,7 @@ def train(
             run_doc["phase_explanation"] = PHASE_EXPLANATIONS[phase]
             persist("phase")
 
-            set_training_mode(model, backbone_frozen=backbone_frozen)
+            set_training_mode(model, backbone_frozen=backbone_frozen, freeze_bn=freeze_bn)
             running_loss = 0.0
             running_correct = 0
             running_total = 0
@@ -280,7 +281,12 @@ def train(
             for images, labels in train_loader:
                 if cancel_event is not None and cancel_event.is_set():
                     raise TrainingCancelled("Training cancelled by user.")
-                if not backbone_frozen and total_batches > 1 and int(images.size(0)) == 1:
+                if (
+                    not backbone_frozen
+                    and not freeze_bn
+                    and total_batches > 1
+                    and int(images.size(0)) == 1
+                ):
                     # Avoid BatchNorm2d failure on a trailing 1-sample batch during fine-tuning.
                     continue
                 optimizer.zero_grad(set_to_none=True)

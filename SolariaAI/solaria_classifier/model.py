@@ -50,17 +50,32 @@ def set_backbone_frozen(model: nn.Module, frozen: bool) -> None:
                 parameter.requires_grad = True
 
 
-def set_training_mode(model: nn.Module, *, backbone_frozen: bool) -> None:
-    """Keep frozen backbone layers (including BatchNorm) in eval mode during warmup."""
+def set_training_mode(
+    model: nn.Module,
+    *,
+    backbone_frozen: bool,
+    freeze_bn: bool = False,
+) -> None:
+    """Configure train/eval mode while optionally preserving pretrained BatchNorm stats."""
     if not backbone_frozen:
         model.train()
+        if freeze_bn:
+            for module in model.modules():
+                if isinstance(module, nn.modules.batchnorm._BatchNorm):
+                    module.eval()
         return
     model.eval()
     head = get_classifier_head(model)
     if head is not None:
         head.train()
+        if freeze_bn:
+            for module in head.modules():
+                if isinstance(module, nn.modules.batchnorm._BatchNorm):
+                    module.eval()
         return
     for module in model.modules():
+        if freeze_bn and isinstance(module, nn.modules.batchnorm._BatchNorm):
+            continue
         direct_params = list(module.parameters(recurse=False))
         if direct_params and any(p.requires_grad for p in direct_params):
             module.train()

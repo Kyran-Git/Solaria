@@ -200,6 +200,25 @@ def test_warmup_keeps_frozen_backbone_batchnorm_in_eval_mode(name: str) -> None:
     set_training_mode(model, backbone_frozen=False)
     assert all(bn.training for bn in bn_layers)
 
+    set_training_mode(model, backbone_frozen=False, freeze_bn=True)
+    assert all(not bn.training for bn in bn_layers)
+    conv_layers = [m for m in model.modules() if isinstance(m, torch.nn.Conv2d)]
+    assert conv_layers and all(conv.training for conv in conv_layers)
+    bn_before = [
+        (bn.running_mean.clone(), bn.running_var.clone())
+        for bn in bn_layers
+        if bn.running_mean is not None and bn.running_var is not None
+    ]
+    _ = model(torch.randn(2, 3, 64, 64))
+    bn_after = [
+        (bn.running_mean.clone(), bn.running_var.clone())
+        for bn in bn_layers
+        if bn.running_mean is not None and bn.running_var is not None
+    ]
+    for (m0, v0), (m1, v1) in zip(bn_before, bn_after):
+        assert torch.equal(m0, m1)
+        assert torch.equal(v0, v1)
+
 
 def test_train_cosine_schedule_and_val_loss_tie_breaking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -437,3 +456,61 @@ def test_export_and_parity_resolve_runs_directory_and_create_output_dir(tmp_path
     assert exported.is_file()
     assert Path(f"{exported}.metadata.json").is_file()
     assert check_onnx_parity(runs_dir, exported) <= 1e-4
+
+
+@pytest.mark.parametrize(
+    ("pretrained", "batch_size", "expected_freeze_bn"),
+    [
+        (True, 8, True),
+        (True, 16, True),
+        (True, 32, False),
+        (False, 8, False),
+    ],
+)
+def test_train_freezes_pretrained_bn_stats_for_small_batches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pretrained: bool,
+    batch_size: int,
+    expected_freeze_bn: bool,
+) -> None:
+    from solaria_classifier import train as train_module
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    for split in ("train", "val", "test"):
+        for label, color in (("earth", (20, 90, 220)), ("mars", (210, 60, 40))):
+            directory = data_dir / split / label
+            directory.mkdir(parents=True)
+            for idx in range(2):
+                Image.new("RGB", (32, 32), color).save(directory / f"{idx}.png")
+
+    monkeypatch.setattr(
+        train_module,
+        "create_backbone",
+        lambda name, num_classes, pretrained=True: create_backbone(
+            name, num_classes, pretrained=False
+        ),
+    )
+
+    observed: list[tuple[bool, bool]] = []
+    real_set_training_mode = train_module.set_training_mode
+
+    def _spy_set_training_mode(model, *, backbone_frozen: bool, freeze_bn: bool = False):
+        observed.append((backbone_frozen, freeze_bn))
+        return real_set_training_mode(model, backbone_frozen=backbone_frozen, freeze_bn=freeze_bn)
+
+    monkeypatch.setattr(train_module, "set_training_mode", _spy_set_training_mode)
+
+    config = TrainConfig(
+        data_dir=str(data_dir),
+        output_dir=str(out_dir),
+        backbone="mobilenet_v3_small",
+        epochs=2,
+        warmup_epochs=1,
+        batch_size=batch_size,
+        pretrained=pretrained,
+        augmentation=AugmentationConfig(image_size=32),
+    )
+    train_module.train(config)
+    assert observed == [(True, expected_freeze_bn), (False, expected_freeze_bn)]
