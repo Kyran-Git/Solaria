@@ -18,7 +18,11 @@ from PIL import Image, ImageDraw
 from solaria_classifier.classes import CLASS_IDS
 from solaria_classifier.http_service import ScanRuntime, SolariaHTTPServer
 from solaria_classifier.inference import MockClassifier
-from solaria_classifier.training_telemetry import discover_default_data_dir, inspect_dataset
+from solaria_classifier.training_telemetry import (
+    discover_default_data_dir,
+    inspect_dataset,
+    materialize_split_dir,
+)
 
 SCHEMA_DIR = Path(__file__).parents[1] / "docs" / "schemas"
 
@@ -179,6 +183,11 @@ def test_startup_status_and_zero_disk_writes(
         assert ds_payload["available"] is False
         assert ds_payload["dataset_source"] == "unavailable"
         assert ds_payload["dataset_summary"] is None
+        assert ds_payload["defaults"]["pretrained"] is True
+        assert ds_payload["defaults"]["batch_size"] == 8
+        assert ds_payload["defaults"]["learning_rate"] == pytest.approx(1e-3)
+        assert ds_payload["defaults"]["fine_tune_learning_rate"] == pytest.approx(1e-4)
+        assert ds_payload["defaults"]["grayscale"] is False
 
         runs_status, _, runs_payload = api_request(server, "GET", "/v1/training/runs")
         assert runs_status == 200
@@ -259,6 +268,8 @@ def test_training_routes_require_auth_and_validate_inputs(tmp_path: Path) -> Non
             {"warmup_epochs": 5, "epochs": 3},
             {"backbone": "vgg16"},
             {"mode": "invalid"},
+            {"pretrained": "yes"},
+            {"pretrained": 1},
         ):
             status, _, payload = api_request(server, "POST", "/v1/training/start", bad_body)
             assert status == 400 and payload["reason_code"] == "INPUT_INVALID"
@@ -410,6 +421,7 @@ def test_real_pytorch_training_over_http(tmp_path: Path) -> None:
                 "warmup_epochs": 1,
                 "batch_size": 4,
                 "backbone": "mobilenet_v3_small",
+                "pretrained": False,
                 "seed": 7,
             },
         )
@@ -430,4 +442,81 @@ def test_real_pytorch_training_over_http(tmp_path: Path) -> None:
         _, _, detail = api_request(server, "GET", f"/v1/training/runs/{run_id}")
         _training_validator().validate(detail["run"])
         assert detail["run"]["model_ready"] is True
+        assert detail["run"]["config"]["pretrained"] is False
         assert len(detail["run"]["epochs"]) == 2
+
+
+def test_real_pytorch_training_pretrained_offline_fallback_over_http(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("torch")
+    from solaria_classifier import model as model_module
+    from solaria_classifier import train as train_module
+
+    real_create_backbone = model_module.create_backbone
+    calls: list[bool] = []
+
+    def _offline_backbone(name: str, num_classes: int, pretrained: bool = True):
+        calls.append(pretrained)
+        if pretrained:
+            raise OSError("Simulated offline weights download failure")
+        return real_create_backbone(name, num_classes, pretrained=False)
+
+    monkeypatch.setattr(train_module, "create_backbone", _offline_backbone)
+
+    data_dir = tmp_path / "prepared"
+    runs_dir = tmp_path / "runs"
+    _make_prepared_dataset(data_dir, {"train": 2, "val": 1, "test": 1})
+
+    with running_training_service(data_dir=data_dir, runs_dir=runs_dir) as server:
+        status, _, payload = api_request(
+            server,
+            "POST",
+            "/v1/training/start",
+            {
+                "mode": "real",
+                "epochs": 1,
+                "warmup_epochs": 0,
+                "batch_size": 4,
+                "backbone": "mobilenet_v3_small",
+                "pretrained": True,
+                "seed": 7,
+            },
+        )
+        assert status == 200
+        assert payload["run"]["config"]["pretrained"] is True
+        run_id = payload["run"]["run_id"]
+        final_status = _wait_until_terminal(server, timeout_s=60.0)
+        assert final_status["state"] == "completed"
+        assert final_status["model_ready"] is True
+
+        _, _, detail = api_request(server, "GET", f"/v1/training/runs/{run_id}")
+        _training_validator().validate(detail["run"])
+        assert calls == [True, False]
+        assert detail["run"]["config"]["pretrained"] is False
+        warnings_list = detail["run"]["environment"]["dataset_warnings"]
+        assert any("pretrained" in msg.lower() for msg in warnings_list), warnings_list
+
+
+def test_materialize_split_dir_caps_large_images_preserving_aspect_ratio(tmp_path: Path) -> None:
+    flat_dir = tmp_path / "flat"
+    out_dir = tmp_path / "materialized"
+    for label in ("earth", "mars"):
+        folder = flat_dir / label
+        folder.mkdir(parents=True)
+        for idx in range(4):
+            # Large landscape photo (1600x800) and one small image (64x48)
+            dims = (1600, 800) if idx < 3 else (64, 48)
+            Image.new("RGB", dims, (240, 240, 240)).save(folder / f"img_{idx}.jpg", format="JPEG")
+
+    inspection = inspect_dataset(flat_dir, seed=42, allow_synthetic_fallback=False, include_examples=False)
+    materialize_split_dir(inspection, out_dir, max_dim=512)
+
+    saved_sizes = []
+    for png in out_dir.rglob("*.png"):
+        with Image.open(png) as img:
+            saved_sizes.append(img.size)
+    assert len(saved_sizes) == 8
+    assert all(max(w, h) <= 512 for w, h in saved_sizes)
+    assert (512, 256) in saved_sizes
+    assert (64, 48) in saved_sizes

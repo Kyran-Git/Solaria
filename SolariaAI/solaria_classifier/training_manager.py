@@ -52,6 +52,7 @@ ALLOWED_START_KEYS: frozenset[str] = frozenset(
         "fine_tune_learning_rate",
         "seed",
         "grayscale",
+        "pretrained",
         "step_delay_ms",
     }
 )
@@ -94,7 +95,7 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
             "Warmup epochs must be an integer between 0 and epochs.",
         )
 
-    batch_size = payload.get("batch_size", 16)
+    batch_size = payload.get("batch_size", 8)
     if type(batch_size) is not int or not 2 <= batch_size <= 64:
         raise ServiceError(
             400, "INPUT_INVALID", "Batch size must be an integer between 2 and 64."
@@ -108,7 +109,7 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
             f"Backbone must be one of: {', '.join(SUPPORTED_BACKBONES)}.",
         )
 
-    learning_rate = payload.get("learning_rate", 3e-4)
+    learning_rate = payload.get("learning_rate", 1e-3)
     if (
         isinstance(learning_rate, bool)
         or not isinstance(learning_rate, (int, float))
@@ -119,7 +120,7 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
             400, "INPUT_INVALID", "Learning rate must be between 1e-6 and 1.0."
         )
 
-    fine_tune_learning_rate = payload.get("fine_tune_learning_rate", 1e-5)
+    fine_tune_learning_rate = payload.get("fine_tune_learning_rate", 1e-4)
     if (
         isinstance(fine_tune_learning_rate, bool)
         or not isinstance(fine_tune_learning_rate, (int, float))
@@ -142,6 +143,10 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
     if type(grayscale) is not bool:
         raise ServiceError(400, "INPUT_INVALID", "Grayscale must be a boolean.")
 
+    pretrained = payload.get("pretrained", True)
+    if type(pretrained) is not bool:
+        raise ServiceError(400, "INPUT_INVALID", "Pretrained must be a boolean.")
+
     step_delay_ms = payload.get("step_delay_ms", 650)
     if type(step_delay_ms) is not int or not 0 <= step_delay_ms <= 2000:
         raise ServiceError(
@@ -158,6 +163,7 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
         "fine_tune_learning_rate": float(fine_tune_learning_rate),
         "seed": seed,
         "grayscale": grayscale,
+        "pretrained": pretrained,
         "step_delay_ms": step_delay_ms,
     }
 
@@ -246,11 +252,12 @@ class TrainingManager:
                 "backbone": "mobilenet_v3_small",
                 "epochs": 10,
                 "warmup_epochs": 2,
-                "batch_size": 16,
-                "learning_rate": 3e-4,
-                "fine_tune_learning_rate": 1e-5,
+                "batch_size": 8,
+                "learning_rate": 1e-3,
+                "fine_tune_learning_rate": 1e-4,
                 "seed": 42,
                 "grayscale": False,
+                "pretrained": True,
                 "step_delay_ms": 650,
             },
         }
@@ -313,6 +320,8 @@ class TrainingManager:
         mode = str(params["mode"])
         seed = int(params["seed"])  # type: ignore[arg-type]
         grayscale = bool(params["grayscale"])
+        requested_pretrained = bool(params["pretrained"])
+        effective_pretrained = False if mode == "demo" else requested_pretrained
         torch_available = is_torch_available()
 
         if mode == "real" and not torch_available:
@@ -350,6 +359,7 @@ class TrainingManager:
             num_workers=0,
             seed=seed,
             grayscale=grayscale,
+            pretrained=effective_pretrained,
             augmentation=AugmentationConfig(),
         )
 
@@ -373,7 +383,7 @@ class TrainingManager:
                 run_id=run_id,
                 mode=mode,
                 config=config,
-                pretrained=False,
+                pretrained=effective_pretrained,
                 device="demo" if mode == "demo" else "cpu",
                 torch_available=torch_available,
                 inspection=inspection,
@@ -504,12 +514,13 @@ class TrainingManager:
                     num_workers=0,
                     seed=config.seed,
                     grayscale=config.grayscale,
+                    pretrained=config.pretrained,
                     augmentation=config.augmentation,
                 )
                 try:
                     train_module.train(
                         real_config,
-                        pretrained=False,
+                        pretrained=config.pretrained,
                         cancel_event=cancel_event,
                         on_event=lambda _event, doc: self._update_run_state(run_id, doc),
                         run_id=run_id,

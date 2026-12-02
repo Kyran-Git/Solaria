@@ -755,7 +755,12 @@ def inspect_dataset(
     )
 
 
-def materialize_split_dir(inspection: DatasetInspection, target_dir: Path) -> Path:
+def materialize_split_dir(
+    inspection: DatasetInspection,
+    target_dir: Path,
+    *,
+    max_dim: int = 512,
+) -> Path:
     """Write normalized train/val/test PNG copies into a temporary directory."""
     for split, records in inspection.records_by_split.items():
         for idx, rec in enumerate(records):
@@ -763,6 +768,8 @@ def materialize_split_dir(inspection: DatasetInspection, target_dir: Path) -> Pa
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / f"{idx:04d}_{rec.sample_id}.png"
             img = load_record_image(rec)
+            if max_dim > 0 and max(img.size) > max_dim:
+                img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
             img.save(dest, format="PNG")
     return target_dir
 
@@ -968,6 +975,10 @@ def build_initial_run_document(
                 "image_size": config.augmentation.image_size,
                 "rotation": config.augmentation.rotation,
                 "scale_jitter": list(config.augmentation.scale_jitter),
+                "translate": list(getattr(config.augmentation, "translate", (0.0, 0.0))),
+                "brightness_jitter": getattr(config.augmentation, "brightness_jitter", 0.0),
+                "contrast_jitter": getattr(config.augmentation, "contrast_jitter", 0.0),
+                "random_grayscale_prob": getattr(config.augmentation, "random_grayscale_prob", 0.0),
                 "noise_std": config.augmentation.noise_std,
             },
         },
@@ -1202,6 +1213,7 @@ def run_demo_training(
         emit()
         wait_step()
         best_acc = -1.0
+        best_loss = float("inf")
         best_epoch: int | None = None
 
         for epoch_num in range(1, total_epochs + 1):
@@ -1280,9 +1292,13 @@ def run_demo_training(
                 val_records=val_records,
             )
             actual_val_acc = float(eval_payload["accuracy"])
-            is_best = actual_val_acc >= best_acc
+            actual_val_loss = float(eval_payload["val_loss"])
+            is_best = actual_val_acc > best_acc or (
+                actual_val_acc == best_acc and actual_val_loss < best_loss
+            )
             if is_best:
                 best_acc = actual_val_acc
+                best_loss = actual_val_loss
                 best_epoch = epoch_num
 
             epoch_record = {

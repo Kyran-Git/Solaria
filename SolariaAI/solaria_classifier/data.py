@@ -3,14 +3,16 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import random
 import warnings
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import torch
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 
@@ -19,7 +21,15 @@ from .config import SPLIT_RATIOS
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
+_PAPER_FILL: tuple[int, int, int] = (245, 245, 245)
 _SPLIT_PAIRS: tuple[tuple[str, str], ...] = (("train", "val"), ("train", "test"), ("val", "test"))
+_PHASH_MAX_DISTANCE = 6
+_CENTER_COSINE_MIN = 0.92
+_DCT_SIZE = 32
+_DCT_MATRIX = np.cos(
+    math.pi * (2 * np.arange(_DCT_SIZE)[None, :] + 1) * np.arange(_DCT_SIZE)[:, None] / (2 * _DCT_SIZE)
+)
+PerceptualSignature = tuple[int, int, np.ndarray, float]
 
 
 @dataclass
@@ -48,22 +58,60 @@ def check_class_set(classes: list[str], scope: str) -> None:
         )
 
 
-def _transform(train: bool, size: int, grayscale: bool, rotation: float,
-               scale_jitter: tuple[float, float], noise_std: float,
-               line_thickness: float, brightness_jitter: float = 0.0,
-               horizontal_flip: bool = False) -> transforms.Compose:
-    ops: list[object] = [transforms.Resize((size, size))]
+def _exif_transpose_rgb(image: Image.Image) -> Image.Image:
+    """Apply EXIF orientation and normalize to 3-channel RGB."""
+    return ImageOps.exif_transpose(image).convert("RGB")
+
+
+def _transform(
+    train: bool,
+    size: int,
+    grayscale: bool,
+    rotation: float,
+    scale_jitter: tuple[float, float],
+    noise_std: float,
+    line_thickness: float,
+    brightness_jitter: float = 0.0,
+    horizontal_flip: bool = False,
+    contrast_jitter: float = 0.0,
+    random_grayscale_prob: float = 0.15,
+    translate: tuple[float, float] | None = (0.06, 0.06),
+) -> transforms.Compose:
+    ops: list[object] = [
+        transforms.Lambda(_exif_transpose_rgb),
+        transforms.Resize((size, size), interpolation=transforms.InterpolationMode.BILINEAR),
+    ]
     if train:
-        ops += [transforms.RandomAffine(degrees=rotation, scale=scale_jitter)]
+        ops += [
+            transforms.RandomAffine(
+                degrees=rotation,
+                translate=translate,
+                scale=scale_jitter,
+                interpolation=transforms.InterpolationMode.BILINEAR,
+                fill=_PAPER_FILL,
+            )
+        ]
         if horizontal_flip:
             ops += [transforms.RandomHorizontalFlip(p=0.5)]
-        if brightness_jitter:
-            ops += [transforms.ColorJitter(brightness=brightness_jitter)]
+        if brightness_jitter or contrast_jitter:
+            ops += [
+                transforms.ColorJitter(
+                    brightness=brightness_jitter,
+                    contrast=contrast_jitter,
+                )
+            ]
         if line_thickness:
             # Sharpness variation approximates scanned/sketched line-weight changes.
-            ops += [transforms.RandomAdjustSharpness(sharpness_factor=max(0.1, 1.0 - line_thickness),
-                                                      p=min(1.0, abs(line_thickness)))]
-    ops += [transforms.Grayscale(num_output_channels=3)] if grayscale else [transforms.Lambda(lambda x: x.convert("RGB"))]
+            ops += [
+                transforms.RandomAdjustSharpness(
+                    sharpness_factor=max(0.1, 1.0 - line_thickness),
+                    p=min(1.0, abs(line_thickness)),
+                )
+            ]
+        if not grayscale and random_grayscale_prob > 0:
+            ops += [transforms.RandomGrayscale(p=random_grayscale_prob)]
+    if grayscale:
+        ops += [transforms.Grayscale(num_output_channels=3)]
     ops += [transforms.ToTensor()]
     if train and noise_std:
         ops += [transforms.Lambda(lambda x: (x + torch.randn_like(x) * noise_std).clamp(0, 1))]
@@ -71,17 +119,56 @@ def _transform(train: bool, size: int, grayscale: bool, rotation: float,
     return transforms.Compose(ops)
 
 
-def _perceptual_signature(path: str | Path) -> int | None:
+def _dct_phash(gray: Image.Image) -> int:
+    arr = np.asarray(
+        gray.resize((_DCT_SIZE, _DCT_SIZE), Image.Resampling.BILINEAR),
+        dtype=np.float64,
+    )
+    dct = _DCT_MATRIX @ arr @ _DCT_MATRIX.T
+    low_freq = dct[:8, :8].ravel()[1:]  # Drop DC term so global paper brightness cancels out.
+    median = float(np.median(low_freq))
+    return sum((1 << idx) for idx, value in enumerate(low_freq) if value > median)
+
+
+def _perceptual_signature(path: str | Path) -> PerceptualSignature | None:
+    """Compute full-frame pHash plus center-cropped stroke pHash and high-pass vector."""
     try:
         with Image.open(path) as image:
-            pixels = image.convert("L").resize((8, 8)).tobytes()
-        mean = sum(pixels) / 64
-        return sum((value >= mean) << i for i, value in enumerate(pixels))
+            gray = ImageOps.exif_transpose(image).convert("L")
+            phash_full = _dct_phash(gray)
+            width, height = gray.size
+            margin_w = width // 7 if width >= 14 else 0
+            margin_h = height // 7 if height >= 14 else 0
+            center = gray.crop((margin_w, margin_h, width - margin_w, height - margin_h))
+            # Thicken thin pencil lines at a fixed scale before downsampling for center comparison.
+            ink_center = center.resize((128, 128), Image.Resampling.BILINEAR).filter(
+                ImageFilter.MinFilter(3)
+            )
+            phash_center = _dct_phash(ink_center)
+            small_center = ink_center.resize((64, 64), Image.Resampling.BILINEAR)
+            blurred = small_center.filter(ImageFilter.GaussianBlur(radius=3))
     except (OSError, ValueError):
         return None
 
+    highpass = np.asarray(small_center, dtype=np.float32) - np.asarray(blurred, dtype=np.float32)
+    norm = float(np.linalg.norm(highpass))
+    unit = (highpass / norm).ravel() if norm > 1e-6 else np.zeros(64 * 64, dtype=np.float32)
+    return phash_full, phash_center, unit, norm
 
-def _split_fingerprints(paths: list[str]) -> tuple[list[bytes], list[int]]:
+
+def _is_near_duplicate(left: PerceptualSignature, right: PerceptualSignature) -> bool:
+    if (left[0] ^ right[0]).bit_count() > _PHASH_MAX_DISTANCE:
+        return False
+    if (left[1] ^ right[1]).bit_count() > _PHASH_MAX_DISTANCE:
+        return False
+    if left[3] <= 1e-6 and right[3] <= 1e-6:
+        return True
+    if left[3] <= 1e-6 or right[3] <= 1e-6:
+        return False
+    return float(np.dot(left[2], right[2])) >= _CENTER_COSINE_MIN
+
+
+def _split_fingerprints(paths: list[str]) -> tuple[list[bytes], list[PerceptualSignature]]:
     hashes = [hashlib.sha256(Path(path).read_bytes()).digest() for path in paths]
     signatures = [sig for path in paths if (sig := _perceptual_signature(path)) is not None]
     return hashes, signatures
@@ -91,12 +178,12 @@ def _within_split_warnings(
     samples: list[tuple[str, int]],
     scope: str,
     hashes: list[bytes],
-    signatures: list[int],
+    signatures: list[PerceptualSignature],
 ) -> None:
     if any(n > 1 for n in Counter(hashes).values()):
         warnings.warn(f"{scope} contains exact duplicate images.", UserWarning)
     if any(
-        (a ^ b).bit_count() <= 2
+        _is_near_duplicate(a, b)
         for i, a in enumerate(signatures)
         for b in signatures[i + 1 :]
     ):
@@ -108,7 +195,7 @@ def _within_split_warnings(
 
 def _cross_split_leakage_warnings(
     split_paths: dict[str, list[str]],
-    fingerprints: dict[str, tuple[list[bytes], list[int]]] | None = None,
+    fingerprints: dict[str, tuple[list[bytes], list[PerceptualSignature]]] | None = None,
 ) -> None:
     computed = (
         fingerprints
@@ -125,7 +212,7 @@ def _cross_split_leakage_warnings(
                 f"Cross-split exact duplicate leakage detected between {left} and {right} splits.",
                 UserWarning,
             )
-        if any((a ^ b).bit_count() <= 2 for a in left_sigs for b in right_sigs):
+        if any(_is_near_duplicate(a, b) for a in left_sigs for b in right_sigs):
             warnings.warn(
                 f"Cross-split near-duplicate leakage detected between {left} and {right} splits.",
                 UserWarning,
@@ -231,6 +318,9 @@ def build_datasets(
         "line_thickness": augmentation.line_thickness,
         "brightness_jitter": getattr(augmentation, "brightness_jitter", 0.0),
         "horizontal_flip": getattr(augmentation, "horizontal_flip", False),
+        "contrast_jitter": getattr(augmentation, "contrast_jitter", 0.0),
+        "random_grayscale_prob": getattr(augmentation, "random_grayscale_prob", 0.15),
+        "translate": getattr(augmentation, "translate", (0.06, 0.06)),
     }
     train = datasets.ImageFolder(root / "train", transform=_transform(True, **kwargs))
     val = datasets.ImageFolder(root / "val", transform=_transform(False, **kwargs))

@@ -292,6 +292,18 @@
         }
       }
     }
+    const isRealMode = Boolean(modeSelect && modeSelect.value === "real");
+    const pretrainedCb = el("train-pretrained");
+    if (pretrainedCb) {
+      pretrainedCb.disabled = disableForm || !isRealMode || !(torchOk && datasetInfo && datasetInfo.available);
+    }
+    if (!connected || !datasetInfo) {
+      text("train-pretrained-note", "Uses ImageNet knowledge so the AI learns faster from small classroom drawing sets (Real PyTorch only).");
+    } else if (!isRealMode) {
+      text("train-pretrained-note", "Uses ImageNet knowledge so the AI learns faster from small classroom drawing sets. Switch Training mode to Real PyTorch to configure.");
+    } else {
+      text("train-pretrained-note", "Uses ImageNet knowledge so the AI learns faster from small classroom drawing sets. Uncheck to train from scratch.");
+    }
 
     if (!connected) {
       text("train-mode-note", "Connect to inspect dataset availability and PyTorch support.");
@@ -346,6 +358,10 @@
     if (typeof defs.seed === "number") {
       const node = el("train-seed");
       if (node) node.value = String(defs.seed);
+    }
+    const pretrainedCb = el("train-pretrained");
+    if (pretrainedCb) {
+      pretrainedCb.checked = typeof defs.pretrained === "boolean" ? defs.pretrained : true;
     }
     defaultsApplied = true;
   }
@@ -485,8 +501,10 @@
     const pill = el("verdict-status-pill");
     const adviceEl = el("verdict-advice");
     const modeBadge = el("training-mode-badge");
+    const pretrainedBadge = el("training-pretrained-badge");
     const readyBadge = el("training-ready-badge");
     const demoBanner = el("train-demo-banner");
+    const warningsBanner = el("train-warnings-banner");
     const notImprovingBanner = el("train-not-improving-banner");
     const errBanner = el("train-error-banner");
     const newRunBtn = el("btn-new-run");
@@ -513,27 +531,58 @@
     }
     if (run && connected) {
       const isDemo = run.mode === "demo";
+      const runWarnings = Array.isArray(run.environment?.dataset_warnings)
+        ? run.environment.dataset_warnings.map((w) => String(w)).filter(Boolean)
+        : [];
       if (modeBadge) {
         modeBadge.hidden = false;
         modeBadge.textContent = isDemo ? "Classroom Demo" : "Real PyTorch";
         modeBadge.className = `badge training-pill${isDemo ? " is-demo" : ""}`;
       }
+      if (pretrainedBadge) {
+        if (!isDemo) {
+          const usedPretrained = Boolean(run.config?.pretrained);
+          const hasPretrainedFallback = !usedPretrained && runWarnings.some((w) => w.toLowerCase().includes("pretrained"));
+          pretrainedBadge.hidden = false;
+          pretrainedBadge.textContent = usedPretrained
+            ? "Pretrained (ImageNet)"
+            : (hasPretrainedFallback ? "From scratch (offline fallback)" : "Trained from scratch");
+          pretrainedBadge.className = `badge training-pill${usedPretrained ? " is-ready" : (hasPretrainedFallback ? " is-warn" : "")}`;
+        } else {
+          pretrainedBadge.hidden = true;
+          pretrainedBadge.textContent = "";
+          pretrainedBadge.className = "badge training-pill";
+        }
+      }
       if (demoBanner) {
         demoBanner.hidden = !isDemo;
         demoBanner.textContent = "Classroom demo mode: displays real student drawing previews with simulated learning curves. It does not replace the live Minecraft ONNX model.";
       }
+      if (warningsBanner) {
+        warningsBanner.hidden = runWarnings.length === 0;
+        warningsBanner.textContent = runWarnings.join(" ");
+      }
     } else {
       if (modeBadge) modeBadge.hidden = true;
+      if (pretrainedBadge) {
+        pretrainedBadge.hidden = true;
+        pretrainedBadge.textContent = "";
+      }
       if (demoBanner) demoBanner.hidden = true;
+      if (warningsBanner) {
+        warningsBanner.hidden = true;
+        warningsBanner.textContent = "";
+      }
     }
 
     // Muted run label
     if (run && connected) {
       const shortId = formatShortRunId(run.run_id);
       const modeText = run.mode === "real" ? "Real PyTorch" : "Classroom Demo";
+      const pretrainedText = run.mode === "real" ? (run.config?.pretrained ? " · Pretrained" : " · Scratch") : "";
       const epText = totalEpochs > 0 ? ` · ${totalEpochs} ${totalEpochs === 1 ? "epoch" : "epochs"}` : "";
       const statusText = formatStatusWord(run.state);
-      text("verdict-run-label", `Run ${shortId} · ${modeText}${epText} · ${statusText}`);
+      text("verdict-run-label", `Run ${shortId} · ${modeText}${pretrainedText}${epText} · ${statusText}`);
     } else {
       text("verdict-run-label", "");
     }
@@ -2068,6 +2117,7 @@
     text("dev-hp-seed", cfg.seed != null ? String(cfg.seed) : "—");
     text("dev-hp-imgsize", cfg.image_size != null ? `${cfg.image_size} px` : "—");
     text("dev-hp-gray", cfg.grayscale != null ? (cfg.grayscale ? "Yes" : "No") : "—");
+    text("dev-hp-pretrained", cfg.pretrained != null ? (cfg.pretrained ? "Yes (ImageNet)" : "No (scratch)") : "—");
 
     const warnings = Array.isArray(env.dataset_warnings) && env.dataset_warnings.length
       ? env.dataset_warnings
@@ -2345,6 +2395,13 @@
     });
   }
 
+  const modeSelectControl = el("train-mode");
+  if (modeSelectControl) {
+    modeSelectControl.addEventListener("change", () => {
+      updateControls();
+    });
+  }
+
   const startForm = el("train-start-form");
   if (startForm) {
     startForm.addEventListener("submit", async (event) => {
@@ -2354,6 +2411,7 @@
       const warmup = Math.max(0, Math.min(epochs, parseInt(el("train-warmup").value, 10) || 0));
       const batchSize = Math.max(2, Math.min(64, parseInt(el("train-batch-size").value, 10) || 16));
       const seed = parseInt(el("train-seed").value, 10);
+      const pretrainedCb = el("train-pretrained");
       const payload = {
         mode: el("train-mode").value === "real" ? "real" : "demo",
         epochs,
@@ -2361,6 +2419,7 @@
         batch_size: batchSize,
         backbone: el("train-backbone").value || "mobilenet_v3_small",
         seed: Number.isFinite(seed) ? seed : 42,
+        pretrained: pretrainedCb ? Boolean(pretrainedCb.checked) : true,
       };
 
       startingOrStopping = true;

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import torch
@@ -14,7 +16,12 @@ from .classes import CLASS_IDS
 from .config import TrainConfig
 from .data import build_datasets, loaders
 from .evaluate import evaluate
-from .model import create_backbone, set_backbone_frozen
+from .model import (
+    create_backbone,
+    set_backbone_frozen,
+    set_training_mode,
+    split_backbone_and_head_parameters,
+)
 from .training_telemetry import (
     PHASE_EXPLANATIONS,
     DatasetInspection,
@@ -31,12 +38,64 @@ from .training_telemetry import (
 )
 from .utils import save_checkpoint, seed_everything, write_json
 
+logger = logging.getLogger(__name__)
+
+WEIGHT_DECAY = 1e-4
+PRETRAINED_FALLBACK_WARNING = (
+    "Could not load pretrained ImageNet weights (offline or download failed); "
+    "training from scratch with random initialization."
+)
+
 
 def _build_model(backbone: str, num_classes: int, pretrained: bool) -> nn.Module:
     sig = inspect.signature(create_backbone)
     if "pretrained" in sig.parameters:
         return create_backbone(backbone, num_classes, pretrained=pretrained)
     return create_backbone(backbone, num_classes)
+
+
+def _build_model_with_fallback(
+    backbone: str,
+    num_classes: int,
+    pretrained: bool,
+) -> tuple[nn.Module, bool, str | None]:
+    if not pretrained:
+        return _build_model(backbone, num_classes, False), False, None
+    try:
+        return _build_model(backbone, num_classes, True), True, None
+    except (OSError, RuntimeError) as exc:
+        logger.warning(
+            "Pretrained weights unavailable for %s (%s); falling back to random initialization.",
+            backbone,
+            type(exc).__name__,
+        )
+        return _build_model(backbone, num_classes, False), False, PRETRAINED_FALLBACK_WARNING
+
+
+def _build_fine_tune_optimizer(
+    model: nn.Module,
+    config: TrainConfig,
+    fine_tune_epochs: int,
+) -> tuple[torch.optim.Optimizer, torch.optim.lr_scheduler.LRScheduler | None]:
+    ft_lr = float(config.fine_tune_learning_rate)
+    head_ft_lr = max(ft_lr, min(float(config.learning_rate), ft_lr * 5.0))
+    backbone_params, head_params = split_backbone_and_head_parameters(model)
+    param_groups: list[dict[str, object]] = []
+    if backbone_params:
+        param_groups.append({"params": backbone_params, "lr": ft_lr})
+    if head_params:
+        param_groups.append({"params": head_params, "lr": head_ft_lr})
+    if not param_groups:
+        param_groups = [{"params": list(model.parameters()), "lr": ft_lr}]
+    optimizer = torch.optim.AdamW(param_groups, lr=ft_lr, weight_decay=WEIGHT_DECAY)
+    scheduler: torch.optim.lr_scheduler.LRScheduler | None = None
+    if fine_tune_epochs > 1:
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer,
+            T_max=fine_tune_epochs,
+            eta_min=max(1e-7, ft_lr * 0.05),
+        )
+    return optimizer, scheduler
 
 
 def _canonical_eval_classes(classes: list[str]) -> list[str]:
@@ -49,7 +108,7 @@ def _canonical_eval_classes(classes: list[str]) -> list[str]:
 def train(
     config: TrainConfig,
     *,
-    pretrained: bool = False,
+    pretrained: bool | None = None,
     cancel_event: threading.Event | None = None,
     on_event: Callable[[str, dict[str, object]], None] | None = None,
     run_id: str | None = None,
@@ -71,23 +130,34 @@ def train(
 
     bundle = build_datasets(config.data_dir, config.augmentation, config.grayscale)
     train_loader, val_loader = loaders(bundle, config.batch_size, config.num_workers)
-    model = _build_model(config.backbone, len(bundle.classes), pretrained).to(device)
-    set_backbone_frozen(model, True)
-    optimizer = torch.optim.AdamW(
-        filter(lambda p: p.requires_grad, model.parameters()), lr=config.learning_rate
+    requested_pretrained = bool(config.pretrained if pretrained is None else pretrained)
+    model, effective_pretrained, fallback_warning = _build_model_with_fallback(
+        config.backbone, len(bundle.classes), requested_pretrained
     )
+    model = model.to(device)
+    resolved_config = replace(config, pretrained=effective_pretrained)
+
+    set_backbone_frozen(model, True)
+    backbone_frozen = True
+    optimizer: torch.optim.Optimizer = torch.optim.AdamW(
+        [p for p in model.parameters() if p.requires_grad],
+        lr=resolved_config.learning_rate,
+        weight_decay=WEIGHT_DECAY,
+    )
+    scheduler: torch.optim.lr_scheduler.LRScheduler | None = None
     criterion = nn.CrossEntropyLoss()
-    best = -1.0
+    best_acc = -1.0
+    best_loss = float("inf")
     best_epoch: int | None = None
     checkpoint_saved = False
-    config.save_resolved(output / "resolved_config.json", bundle.classes)
+    resolved_config.save_resolved(output / "resolved_config.json", bundle.classes)
 
     resolved_inspection = inspection
     if resolved_inspection is None:
         resolved_inspection = inspect_dataset(
-            config.data_dir,
-            seed=config.seed,
-            grayscale=config.grayscale,
+            resolved_config.data_dir,
+            seed=resolved_config.seed,
+            grayscale=resolved_config.grayscale,
             allow_synthetic_fallback=False,
             include_examples=False,
         )
@@ -121,13 +191,13 @@ def train(
 
     if initial_run_doc is None:
         tracked_payload, resolved_tracked = select_tracked_samples(
-            resolved_inspection, seed=config.seed, limit=10
+            resolved_inspection, seed=resolved_config.seed, limit=10
         )
         run_doc = build_initial_run_document(
             run_id=run_id or generate_run_id(),
             mode="real",
-            config=config,
-            pretrained=pretrained,
+            config=resolved_config,
+            pretrained=effective_pretrained,
             device=device.type,
             torch_available=True,
             inspection=resolved_inspection,
@@ -137,6 +207,12 @@ def train(
         run_doc = initial_run_doc
         resolved_tracked = list(tracked_records or [])
         run_doc["environment"]["device"] = device.type  # type: ignore[index]
+        run_doc["config"]["pretrained"] = effective_pretrained  # type: ignore[index]
+
+    if fallback_warning is not None:
+        env_warnings: list[str] = run_doc["environment"]["dataset_warnings"]  # type: ignore[index]
+        if fallback_warning not in env_warnings:
+            env_warnings.append(fallback_warning)
 
     tracked_by_path: dict[Path, str] = {}
     tracked_by_name: dict[str, str] = {}
@@ -169,6 +245,8 @@ def train(
             tracked_idx_to_id[idx] = matched_id
 
     eval_classes = _canonical_eval_classes(list(bundle.classes))
+    fine_tune_epochs = max(0, resolved_config.epochs - resolved_config.warmup_epochs)
+    freeze_bn = effective_pretrained and resolved_config.batch_size <= 16
 
     def persist(event_name: str) -> None:
         run_doc["duration_seconds"] = round(time.monotonic() - started_mono, 3)
@@ -178,33 +256,39 @@ def train(
 
     try:
         persist("started")
-        for epoch in range(config.epochs):
+        for epoch in range(resolved_config.epochs):
             if cancel_event is not None and cancel_event.is_set():
                 raise TrainingCancelled("Training cancelled by user.")
             ep_started = time.monotonic()
             epoch_num = epoch + 1
-            if epoch == config.warmup_epochs:
+            if epoch == resolved_config.warmup_epochs:
                 set_backbone_frozen(model, False)
-                optimizer = torch.optim.AdamW(
-                    model.parameters(), lr=config.fine_tune_learning_rate
+                backbone_frozen = False
+                optimizer, scheduler = _build_fine_tune_optimizer(
+                    model, resolved_config, fine_tune_epochs
                 )
-            phase = "warmup" if epoch < config.warmup_epochs else "fine_tuning"
-            current_lr = (
-                float(config.learning_rate)
-                if phase == "warmup"
-                else float(config.fine_tune_learning_rate)
-            )
+            phase = "warmup" if epoch < resolved_config.warmup_epochs else "fine_tuning"
+            current_lr = round(float(optimizer.param_groups[0]["lr"]), 8)
             run_doc["phase"] = phase
             run_doc["phase_explanation"] = PHASE_EXPLANATIONS[phase]
             persist("phase")
 
-            model.train()
+            set_training_mode(model, backbone_frozen=backbone_frozen, freeze_bn=freeze_bn)
             running_loss = 0.0
             running_correct = 0
             running_total = 0
+            total_batches = len(train_loader)
             for images, labels in train_loader:
                 if cancel_event is not None and cancel_event.is_set():
                     raise TrainingCancelled("Training cancelled by user.")
+                if (
+                    not backbone_frozen
+                    and not freeze_bn
+                    and total_batches > 1
+                    and int(images.size(0)) == 1
+                ):
+                    # Avoid BatchNorm2d failure on a trailing 1-sample batch during fine-tuning.
+                    continue
                 optimizer.zero_grad(set_to_none=True)
                 logits = model(images.to(device))
                 target = labels.to(device)
@@ -215,6 +299,9 @@ def train(
                 running_loss += float(loss.item()) * batch_n
                 running_correct += int((logits.argmax(1) == target).sum().item())
                 running_total += batch_n
+
+            if scheduler is not None:
+                scheduler.step()
 
             if cancel_event is not None and cancel_event.is_set():
                 raise TrainingCancelled("Training cancelled by user.")
@@ -235,12 +322,19 @@ def train(
             write_json(output / "metrics.json", metrics)
 
             val_acc = float(metrics["accuracy"])
-            is_best = val_acc >= best
+            val_loss = float(metrics["val_loss"])
+            is_best = val_acc > best_acc or (val_acc == best_acc and val_loss < best_loss)
             if is_best:
-                best = val_acc
+                best_acc = val_acc
+                best_loss = val_loss
                 best_epoch = epoch_num
                 save_checkpoint(
-                    output / "best.pt", model, optimizer, epoch, bundle.classes, config
+                    output / "best.pt",
+                    model,
+                    optimizer,
+                    epoch,
+                    bundle.classes,
+                    resolved_config,
                 )
                 checkpoint_saved = True
 
@@ -276,7 +370,7 @@ def train(
                 predictions=preds,
                 confidences=confs,
                 top3_list=top3s,  # type: ignore[arg-type]
-                val_loss=float(metrics["val_loss"]),
+                val_loss=val_loss,
                 classes=eval_classes,
                 val_records=val_records,
                 source_classes=list(bundle.classes),
@@ -290,7 +384,7 @@ def train(
                 "learning_rate": current_lr,
                 "train_loss": round(train_loss, 4),
                 "train_accuracy": round(train_acc, 4),
-                "val_loss": round(float(metrics["val_loss"]), 4),
+                "val_loss": round(val_loss, 4),
                 "val_accuracy": round(val_acc, 4),
                 "val_macro_f1": round(float(metrics["macro_f1"]), 4),
                 "duration_seconds": round(max(0.001, time.monotonic() - ep_started), 3),

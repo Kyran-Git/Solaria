@@ -111,6 +111,11 @@ def test_dashboard_contains_help_controls_and_local_assets():
             "train-start-form",
             "train-mode",
             "train-epochs",
+            "train-pretrained",
+            "train-pretrained-note",
+            "training-pretrained-badge",
+            "train-warnings-banner",
+            "dev-hp-pretrained",
             "train-start-btn",
             "train-stop-btn",
             "train-progress-bar",
@@ -175,6 +180,9 @@ def test_teacher_script_matches_markup_and_never_submits_images():
     assert "innerHTML" not in training_script
     assert "localStorage" not in training_script and "sessionStorage" not in training_script
     assert ".style." not in training_script
+    assert "defs.pretrained" in training_script
+    assert "pretrained:" in training_script
+    assert "dataset_warnings" in training_script
 
 
 def test_dashboard_assets_are_strictly_offline():
