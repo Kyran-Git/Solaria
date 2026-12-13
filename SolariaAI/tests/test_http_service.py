@@ -449,3 +449,96 @@ def test_t6_onnx_session_options_thread_caps(tmp_path, monkeypatch):
     assert readiness["ready"] is True
     assert readiness["test_correct"] == 36
     assert readiness["ci_low"] is not None and readiness["ci_high"] is not None
+
+
+def test_t25_threshold_endpoint_validation_mock_guard_and_new_scans_only():
+    import numpy as np
+
+    class _StubRealClassifier:
+        mock = False
+        model = "stub.onnx"
+        classes = CLASS_IDS
+
+        def __init__(self) -> None:
+            self.metadata = {"run_id": "20261213T000000Z_abc123"}
+
+        def probabilities(self, image, label=None):
+            probs = np.full(len(self.classes), 0.25 / (len(self.classes) - 1), dtype=np.float64)
+            probs[0] = 0.75
+            return probs
+
+    # 1. Mock mode rejects threshold updates with 409 INPUT_INVALID
+    with running_service() as server:
+        st, payload = request(
+            server,
+            "POST",
+            "/v1/settings/threshold",
+            json.dumps({"threshold": 0.7}).encode("utf-8"),
+            **{"Content-Type": "application/json"},
+        )
+        assert st == 409 and payload["reason_code"] == "INPUT_INVALID"
+
+    # 2. Real model mode validates [0.30, 0.90], updates health, and affects new scans only
+    runtime = ScanRuntime(_StubRealClassifier(), "test-private-token")
+    server = SolariaHTTPServer(runtime, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st1, scan1 = request(
+            server,
+            "POST",
+            "/v1/classify",
+            drawing_bytes("PNG"),
+            **{"X-Request-ID": "t25-before", "Content-Type": "image/png"},
+        )
+        assert st1 == 200 and scan1["accepted"] is True and scan1["threshold"] == 0.6
+
+        for bad_body in (
+            {"threshold": 0.25},
+            {"threshold": 0.95},
+            {"threshold": True},
+            {"threshold": "0.6"},
+            {"threshold": 0.7, "extra": 1},
+        ):
+            bad_st, bad_payload = request(
+                server,
+                "POST",
+                "/v1/settings/threshold",
+                json.dumps(bad_body).encode("utf-8"),
+                **{"Content-Type": "application/json"},
+            )
+            assert bad_st == 400 and bad_payload["reason_code"] == "INPUT_INVALID"
+
+        ok_st, health = request(
+            server,
+            "POST",
+            "/v1/settings/threshold",
+            json.dumps({"threshold": 0.8}).encode("utf-8"),
+            **{"Content-Type": "application/json"},
+        )
+        assert ok_st == 200
+        assert health["threshold"] == pytest.approx(0.8)
+        assert health["thresholds"]["confidence"] == pytest.approx(0.8)
+
+        # New scan uses 0.80 (0.75 < 0.80 -> CONF_BELOW_THRESHOLD)
+        st2, scan2 = request(
+            server,
+            "POST",
+            "/v1/classify",
+            drawing_bytes("PNG"),
+            **{"X-Request-ID": "t25-after", "Content-Type": "image/png"},
+        )
+        assert st2 == 200 and scan2["accepted"] is False
+        assert scan2["threshold"] == pytest.approx(0.8)
+        assert scan2["reason_code"] == "CONF_BELOW_THRESHOLD"
+
+        # Existing ReviewStore record from before change remains immutable at threshold=0.6
+        rev_st, rev_payload = request(server, "GET", f"/v1/reviews/{scan1['scan_id']}")
+        assert rev_st == 200
+        assert rev_payload["review"]["prediction"]["threshold"] == pytest.approx(0.6)
+        assert rev_payload["review"]["accepted"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        runtime.close()
+        thread.join(timeout=5)

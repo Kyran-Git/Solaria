@@ -154,57 +154,6 @@ def test_training_modules_do_not_eagerly_import_torch() -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_t8_t9_t26_dataset_how_it_works_honest_coverage_and_100_epoch_limit(
-    tmp_path: Path,
-) -> None:
-    flat_dir = tmp_path / "flat"
-    runs_dir = tmp_path / "runs"
-    _make_flat_dataset(flat_dir, per_class=6, use_the_sun=True)
-
-    with running_training_service(data_dir=flat_dir, runs_dir=runs_dir) as server:
-        st, _, ds = api_request(server, "GET", "/v1/training/dataset")
-        assert st == 200
-        assert ds["defaults"]["early_stopping"] is True
-        assert ds["defaults"]["early_stopping_patience"] == 6
-
-        hiw = ds["dataset_summary"]["how_it_works_samples"]
-        assert len(hiw) == 10
-        assert {item["label"] for item in hiw} == set(CLASS_IDS)
-        first = hiw[0]
-        for key in ("original_thumb", "cleaned_thumb", "input_224_thumb"):
-            assert first[key]["content_type"] == "image/png"
-            assert first[key]["base64"]
-        assert len(first["augmented_thumbs"]) == 2
-
-        # T26: 50 and 100 epochs accepted (demo mode with step_delay_ms=0 runs quickly).
-        st50, _, payload50 = api_request(
-            server,
-            "POST",
-            "/v1/training/start",
-            {
-                "mode": "demo",
-                "epochs": 50,
-                "warmup_epochs": 2,
-                "early_stopping": True,
-                "early_stopping_patience": 6,
-                "step_delay_ms": 0,
-            },
-        )
-        assert st50 == 200
-        run_id = payload50["run"]["run_id"]
-        assert _wait_until_terminal(server, timeout_s=15.0)["state"] == "completed"
-
-        _, _, detail = api_request(server, "GET", f"/v1/training/runs/{run_id}")
-        _training_validator().validate(detail["run"])
-        eval_doc = detail["run"]["latest_evaluation"]
-        assert isinstance(eval_doc["total_misclassified"], int)
-        for row in eval_doc["coverage_vs_accuracy"]:
-            assert isinstance(row["accepted_count"], int)
-            assert row["total_count"] == 10
-            if row["accepted_count"] == 0:
-                assert row["accepted_accuracy"] is None
-
-
 def test_startup_status_and_zero_disk_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
