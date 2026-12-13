@@ -37,6 +37,12 @@ SUPPORTED_BACKBONES: tuple[str, ...] = (
     "resnet18",
     "efficientnet_b0",
 )
+BACKBONE_WEIGHT_PREFIXES: dict[str, tuple[str, ...]] = {
+    "mobilenet_v3_small": ("mobilenet_v3_small-",),
+    "mobilenet_v3_large": ("mobilenet_v3_large-",),
+    "resnet18": ("resnet18-",),
+    "efficientnet_b0": ("efficientnet_b0_", "efficientnet_b0-"),
+}
 CLASS_FOLDER_ALIASES: dict[str, str] = {"the_sun": "sun"}
 SUPPORTED_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
     {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
@@ -137,6 +143,51 @@ def is_torch_available() -> bool:
     return (
         importlib.util.find_spec("torch") is not None
         and importlib.util.find_spec("torchvision") is not None
+    )
+
+
+def resolve_torch_checkpoints_dir(cache_dir: str | Path | None = None) -> Path:
+    """Resolve the local torchvision checkpoint cache directory without importing torch."""
+    if cache_dir is not None:
+        return Path(cache_dir)
+    torch_home = os.environ.get("TORCH_HOME", "").strip()
+    if torch_home:
+        return Path(torch_home) / "hub" / "checkpoints"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg_cache:
+        return Path(xdg_cache) / "torch" / "hub" / "checkpoints"
+    return Path.home() / ".cache" / "torch" / "hub" / "checkpoints"
+
+
+def check_cached_backbones(cache_dir: str | Path | None = None) -> dict[str, bool]:
+    """Return whether each supported backbone has cached ImageNet weights locally."""
+    checkpoints_dir = resolve_torch_checkpoints_dir(cache_dir)
+    cached_files: list[str] = []
+    if checkpoints_dir.is_dir():
+        try:
+            cached_files = [
+                p.name
+                for p in checkpoints_dir.iterdir()
+                if p.is_file() and p.suffix == ".pth" and p.stat().st_size > 0
+            ]
+        except OSError:
+            cached_files = []
+    return {
+        backbone: any(
+            name.startswith(prefixes) for name in cached_files
+        )
+        for backbone, prefixes in BACKBONE_WEIGHT_PREFIXES.items()
+    }
+
+
+def uncached_backbone_warning(backbone: str, cached_backbones: dict[str, bool]) -> str | None:
+    """Return a plain warning if a backbone's pretrained weights are not cached locally."""
+    if cached_backbones.get(backbone, False):
+        return None
+    return (
+        f"Pretrained weights for {backbone} are not cached on this PC. "
+        "Offline training will start from random weights unless cached first with "
+        "'solaria-classifier cache-weights'."
     )
 
 
@@ -358,30 +409,121 @@ def _canonical_class_order(present_labels: set[str]) -> list[str]:
     return ordered + extras
 
 
-def _split_flat_class_files(
-    files: list[Path], label: str, seed: int
-) -> tuple[list[Path], list[Path], list[Path]]:
-    ordered = sorted(files, key=lambda p: p.name.lower())
-    rng = random.Random(f"{seed}:{label}")
-    rng.shuffle(ordered)
-    total = len(ordered)
+def _file_content_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _load_split_manifest(manifest_path: Path | None) -> dict[str, str]:
+    if manifest_path is None or not manifest_path.is_file():
+        return {}
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    assignments = raw.get("assignments")
+    if not isinstance(assignments, dict):
+        return {}
+    valid = {"train", "val", "test"}
+    return {
+        str(digest): str(split)
+        for digest, split in assignments.items()
+        if isinstance(digest, str) and split in valid
+    }
+
+
+def _save_split_manifest(manifest_path: Path | None, assignments: dict[str, str]) -> bool:
+    if manifest_path is None:
+        return False
+    payload = {
+        "schema_version": "split_manifest_v1",
+        "assignments": dict(sorted(assignments.items())),
+    }
+    try:
+        atomic_write_json(manifest_path, payload)
+        return True
+    except OSError:
+        return False
+
+
+def _target_split_counts(total: int) -> tuple[int, int, int]:
     if total == 0:
-        return [], [], []
+        return 0, 0, 0
     if total == 1:
-        return ordered, [], []
+        return 1, 0, 0
     if total == 2:
-        return ordered[:1], ordered[1:], []
+        return 1, 1, 0
     test_n = max(1, round(total * SPLIT_RATIOS["test"]))
     val_n = max(1, round(total * SPLIT_RATIOS["val"]))
     if val_n + test_n >= total:
         val_n = max(1, total - 2)
         test_n = max(1, total - 1 - val_n)
     train_n = total - val_n - test_n
-    return (
-        ordered[:train_n],
-        ordered[train_n : train_n + val_n],
-        ordered[train_n + val_n :],
-    )
+    return train_n, val_n, test_n
+
+
+def _split_flat_class_files(
+    files: list[Path],
+    label: str,
+    seed: int,
+    *,
+    manifest_assignments: dict[str, str] | None = None,
+) -> tuple[list[Path], list[Path], list[Path]]:
+    ordered = sorted(files, key=lambda p: p.name.lower())
+    total = len(ordered)
+    if total == 0:
+        return [], [], []
+
+    file_hashes: list[tuple[Path, str]] = [(p, _file_content_sha256(p)) for p in ordered]
+    pinned: dict[str, list[Path]] = {"train": [], "val": [], "test": []}
+    unassigned: list[tuple[Path, str]] = []
+
+    if manifest_assignments is not None:
+        for path, digest in file_hashes:
+            existing = manifest_assignments.get(digest)
+            if existing in pinned:
+                pinned[existing].append(path)
+            else:
+                unassigned.append((path, digest))
+    else:
+        unassigned = file_hashes
+
+    if unassigned:
+        # Sort unassigned files deterministically by content hash + seed + class label.
+        def _sort_key(item: tuple[Path, str]) -> tuple[str, str]:
+            path, digest = item
+            ranked = hashlib.sha256(f"{seed}:{label}:{digest}".encode()).hexdigest()
+            return ranked, path.name.lower()
+
+        unassigned_sorted = sorted(unassigned, key=_sort_key)
+        target_train, target_val, target_test = _target_split_counts(total)
+        needs = {
+            "train": max(0, target_train - len(pinned["train"])),
+            "val": max(0, target_val - len(pinned["val"])),
+            "test": max(0, target_test - len(pinned["test"])),
+        }
+        for path, digest in unassigned_sorted:
+            if needs["train"] > 0:
+                chosen = "train"
+                needs["train"] -= 1
+            elif needs["val"] > 0:
+                chosen = "val"
+                needs["val"] -= 1
+            elif needs["test"] > 0:
+                chosen = "test"
+                needs["test"] -= 1
+            else:
+                bucket_hex = hashlib.sha256(
+                    f"{seed}:{label}:{digest}".encode()
+                ).hexdigest()[:8]
+                bucket = int(bucket_hex, 16) % 100
+                chosen = "train" if bucket < 70 else ("val" if bucket < 90 else "test")
+            pinned[chosen].append(path)
+            if manifest_assignments is not None:
+                manifest_assignments[digest] = chosen
+
+    return pinned["train"], pinned["val"], pinned["test"]
 
 
 def _sample_id_for(label: str, split: str, idx: int, source_key: str) -> str:
@@ -567,6 +709,8 @@ def inspect_dataset(
     grayscale: bool = False,
     allow_synthetic_fallback: bool = False,
     include_examples: bool = True,
+    split_manifest_path: str | Path | None = None,
+    persist_split_manifest: bool = False,
 ) -> DatasetInspection:
     """Inspect prepared or flat-folder datasets without mutating disk files."""
     warnings_list: list[str] = []
@@ -637,6 +781,11 @@ def inspect_dataset(
                 )
 
         # Check flat per-class folder layout (e.g. TrainingDataset/)
+        manifest_file = Path(split_manifest_path) if split_manifest_path is not None else None
+        manifest_assignments: dict[str, str] | None = (
+            _load_split_manifest(manifest_file) if manifest_file is not None else None
+        )
+        manifest_before = dict(manifest_assignments) if manifest_assignments is not None else None
         records_by_split = {"train": [], "val": [], "test": []}
         present = set()
         aliased = set()
@@ -655,7 +804,9 @@ def inspect_dataset(
             if not files:
                 continue
             present.add(canonical)
-            tr, va, te = _split_flat_class_files(files, canonical, seed)
+            tr, va, te = _split_flat_class_files(
+                files, canonical, seed, manifest_assignments=manifest_assignments
+            )
             for split_name, split_files in (("train", tr), ("val", va), ("test", te)):
                 for idx, path in enumerate(split_files):
                     records_by_split[split_name].append(
@@ -666,6 +817,13 @@ def inspect_dataset(
                             path=path,
                         )
                     )
+        if (
+            persist_split_manifest
+            and manifest_file is not None
+            and manifest_assignments is not None
+            and manifest_assignments != manifest_before
+        ):
+            _save_split_manifest(manifest_file, manifest_assignments)
         for alias_msg in sorted(aliased):
             warnings_list.append(f"Normalized folder '{alias_msg}' in memory.")
         if records_by_split["train"] and records_by_split["val"]:
@@ -755,11 +913,47 @@ def inspect_dataset(
     )
 
 
+def _clean_for_training(img: Image.Image, *, max_dim: int = 512) -> Image.Image:
+    """Match live 640x480 webcam + clean_image lighting before saving training PNGs."""
+    try:
+        import cv2
+
+        from solaria_vision.clean import CleaningConfig, _normalize_lighting, clean_image
+    except ImportError:
+        out = img.copy()
+        if max_dim > 0 and max(out.size) > max_dim:
+            out.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        return out
+
+    w, h = img.size
+    scale = min(1.0, min(640.0 / max(w, 1), 480.0 / max(h, 1)))
+    bgr = cv2.cvtColor(np.asarray(img, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+    if scale < 1.0:
+        bgr = cv2.resize(
+            bgr,
+            (max(1, int(w * scale)), max(1, int(h * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    output_size = min(512, max_dim) if max_dim > 0 else 512
+    cleaned = clean_image(bgr, CleaningConfig(output_size=output_size))
+    if cleaned.quality.passed and cleaned.image is not None:
+        return Image.fromarray(cv2.cvtColor(cleaned.image, cv2.COLOR_BGR2RGB))
+
+    # Non-fatal fallback for training samples that trip a live quality gate: keep aspect ratio
+    # and apply the same lighting normalization so paper brightness still matches live scans.
+    normalized = _normalize_lighting(bgr)
+    out = Image.fromarray(cv2.cvtColor(normalized, cv2.COLOR_BGR2RGB))
+    if max_dim > 0 and max(out.size) > max_dim:
+        out.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    return out
+
+
 def materialize_split_dir(
     inspection: DatasetInspection,
     target_dir: Path,
     *,
     max_dim: int = 512,
+    apply_cleaning: bool = True,
 ) -> Path:
     """Write normalized train/val/test PNG copies into a temporary directory."""
     for split, records in inspection.records_by_split.items():
@@ -768,7 +962,9 @@ def materialize_split_dir(
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / f"{idx:04d}_{rec.sample_id}.png"
             img = load_record_image(rec)
-            if max_dim > 0 and max(img.size) > max_dim:
+            if apply_cleaning:
+                img = _clean_for_training(img, max_dim=max_dim)
+            elif max_dim > 0 and max(img.size) > max_dim:
                 img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
             img.save(dest, format="PNG")
     return target_dir
@@ -997,6 +1193,8 @@ def build_initial_run_document(
         "tracked_samples": tracked_samples,
         "epochs": [],
         "best_epoch": None,
+        "best_evaluation": None,
+        "test_evaluation": None,
         "latest_evaluation": None,
     }
 
@@ -1089,6 +1287,12 @@ def summarize_run(run_doc: dict[str, object]) -> dict[str, object]:
     env: dict[str, object] = run_doc.get("environment", {})  # type: ignore[assignment]
     best_acc = max((float(ep["val_accuracy"]) for ep in epochs), default=None)
     best_f1 = max((float(ep["val_macro_f1"]) for ep in epochs), default=None)
+    test_eval = run_doc.get("test_evaluation")
+    test_acc = (
+        round(float(test_eval["accuracy"]), 4)
+        if isinstance(test_eval, dict) and test_eval.get("accuracy") is not None
+        else None
+    )
     return {
         "run_id": run_doc["run_id"],
         "mode": run_doc["mode"],
@@ -1100,6 +1304,7 @@ def summarize_run(run_doc: dict[str, object]) -> dict[str, object]:
         "total_epochs": int(config.get("epochs", 0)),
         "best_val_accuracy": round(best_acc, 4) if best_acc is not None else None,
         "best_val_macro_f1": round(best_f1, 4) if best_f1 is not None else None,
+        "test_accuracy": test_acc,
         "created_at": run_doc["created_at"],
         "duration_seconds": round(float(run_doc.get("duration_seconds", 0.0)), 3),
         "model_ready": bool(run_doc.get("model_ready", False)),
@@ -1300,6 +1505,7 @@ def run_demo_training(
                 best_acc = actual_val_acc
                 best_loss = actual_val_loss
                 best_epoch = epoch_num
+                run_doc["best_evaluation"] = eval_payload
 
             epoch_record = {
                 "epoch": epoch_num,

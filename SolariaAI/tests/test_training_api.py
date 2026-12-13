@@ -520,3 +520,206 @@ def test_materialize_split_dir_caps_large_images_preserving_aspect_ratio(tmp_pat
     assert all(max(w, h) <= 512 for w, h in saved_sizes)
     assert (512, 256) in saved_sizes
     assert (64, 48) in saved_sizes
+
+
+def test_t1_frozen_split_manifest_keeps_existing_files_stable_when_pool_grows(
+    tmp_path: Path,
+) -> None:
+    flat_dir = tmp_path / "flat"
+    manifest_path = tmp_path / "runs" / "split_manifest.json"
+    _make_flat_dataset(flat_dir, per_class=10, use_the_sun=True)
+
+    first = inspect_dataset(
+        flat_dir,
+        seed=42,
+        allow_synthetic_fallback=False,
+        include_examples=False,
+        split_manifest_path=manifest_path,
+        persist_split_manifest=True,
+    )
+    assert manifest_path.is_file()
+    initial_map = {
+        rec.path.resolve(): split
+        for split, recs in first.records_by_split.items()
+        for rec in recs
+        if rec.path is not None
+    }
+    assert len(initial_map) == 100
+
+    # Add 5 new distinct drawings to every class (100 -> 150 total).
+    for c_idx, label in enumerate(CLASS_IDS):
+        folder = flat_dir / ("the_sun" if label == "sun" else label)
+        for extra in range(10, 15):
+            img = Image.new("RGB", (64, 64), (255, 255, 255))
+            draw = ImageDraw.Draw(img)
+            color = ((c_idx * 31 + extra * 23) % 210, (extra * 41) % 210, 80)
+            draw.rectangle((10, 10, 54, 54), fill=color, outline=(10, 10, 10), width=2)
+            img.save(folder / f"extra_{extra}.jpg", format="JPEG")
+
+    second = inspect_dataset(
+        flat_dir,
+        seed=42,
+        allow_synthetic_fallback=False,
+        include_examples=False,
+        split_manifest_path=manifest_path,
+        persist_split_manifest=True,
+    )
+    second_map = {
+        rec.path.resolve(): split
+        for split, recs in second.records_by_split.items()
+        for rec in recs
+        if rec.path is not None
+    }
+    assert len(second_map) == 150
+    for orig_path, orig_split in initial_map.items():
+        assert second_map[orig_path] == orig_split
+
+
+def test_t3_materialize_normalizes_lighting_and_scan_processor_handles_exif(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("cv2")
+    import numpy as np
+
+    from solaria_classifier.scan_processor import process_scan
+
+    flat_dir = tmp_path / "flat"
+    out_dir = tmp_path / "mat"
+    folder = flat_dir / "earth"
+    folder.mkdir(parents=True)
+    # Dim hand-drawn circle (paper luma ~150) should be lifted toward live clean_image target (~200-225).
+    for idx in range(4):
+        img = Image.new("RGB", (1280, 960), (150, 150, 150))
+        draw = ImageDraw.Draw(img)
+        draw.ellipse((420, 260, 860, 700), outline=(25, 25, 25), width=10)
+        img.save(folder / f"dim_{idx}.jpg", format="JPEG")
+    mars_dir = flat_dir / "mars"
+    mars_dir.mkdir(parents=True)
+    for idx in range(4):
+        img = Image.new("RGB", (1280, 960), (150, 150, 150))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((420, 260, 860, 700), outline=(25, 25, 25), width=10)
+        img.save(mars_dir / f"dim_{idx}.jpg", format="JPEG")
+
+    insp = inspect_dataset(flat_dir, seed=42, allow_synthetic_fallback=False, include_examples=False)
+    materialize_split_dir(insp, out_dir, max_dim=512)
+    lumas = []
+    for png in out_dir.rglob("*.png"):
+        with Image.open(png) as saved:
+            lumas.append(float(np.asarray(saved.convert("L"), dtype=np.float32).mean()))
+    assert lumas and min(lumas) >= 185.0
+
+    # Verify process_scan applies EXIF orientation (Orientation=6 rotates 320x240 -> 240x320 portrait).
+    raw = Image.new("RGB", (320, 240), (240, 240, 240))
+    ImageDraw.Draw(raw).ellipse((80, 40, 240, 200), outline=(20, 20, 20), width=6)
+    exif = raw.getexif()
+    exif[274] = 6
+    buf = io.BytesIO()
+    raw.save(buf, format="JPEG", exif=exif)
+    resp = process_scan(
+        MockClassifier(), buf.getvalue(), "exif-scan-1", 0.6, "success", "earth", time.monotonic() + 10.0
+    )
+    assert resp["quality"]["status"] == "pass" and resp["accepted"] is True
+
+
+def test_t4_http_export_route_and_health_run_id(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+
+    from solaria_classifier.inference import OnnxClassifier
+
+    data_dir = tmp_path / "prepared"
+    runs_dir = tmp_path / "runs"
+    _make_prepared_dataset(data_dir, {"train": 2, "val": 1, "test": 1})
+
+    with running_training_service(data_dir=data_dir, runs_dir=runs_dir) as server:
+        start_st, _, start_payload = api_request(
+            server,
+            "POST",
+            "/v1/training/start",
+            {
+                "mode": "real",
+                "epochs": 1,
+                "warmup_epochs": 0,
+                "batch_size": 4,
+                "backbone": "mobilenet_v3_small",
+                "pretrained": False,
+                "seed": 11,
+            },
+        )
+        assert start_st == 200
+        run_id = start_payload["run"]["run_id"]
+        assert _wait_until_terminal(server, timeout_s=60.0)["state"] == "completed"
+
+        exp_st, _, exp_payload = api_request(
+            server, "POST", f"/v1/training/runs/{run_id}/export", {}
+        )
+        assert exp_st == 200
+        assert exp_payload["run_id"] == run_id
+        assert exp_payload["onnx_filename"] == "model.onnx"
+        assert exp_payload["parity_max_abs_error"] <= 1e-4
+        assert exp_payload["metadata"]["run_id"] == run_id
+        assert "threshold" not in exp_payload["metadata"]
+
+        # Reject invalid run_id and missing run_id
+        bad_st, _, bad_payload = api_request(
+            server, "POST", "/v1/training/runs/bad.id/export", {}
+        )
+        assert bad_st == 400 and bad_payload["reason_code"] == "INPUT_INVALID"
+        miss_st, _, miss_payload = api_request(
+            server, "POST", "/v1/training/runs/missing_run_99/export", {}
+        )
+        assert miss_st == 404 and miss_payload["reason_code"] == "NOT_FOUND"
+
+    # Load exported ONNX model and verify /v1/health echoes run_id
+    clf = OnnxClassifier(runs_dir / "classroom" / "model.onnx")
+    runtime = ScanRuntime(clf, "test-private-token", data_dir=data_dir, runs_dir=runs_dir)
+    try:
+        health = runtime.health()
+        assert health["run_id"] == run_id
+        _runtime_validator().validate(health)
+    finally:
+        runtime.close()
+
+
+def test_t5_dataset_info_reports_cached_backbones_and_warns_without_importing_torch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    torch_home = tmp_path / "torch_home"
+    ckpts = torch_home / "hub" / "checkpoints"
+    ckpts.mkdir(parents=True)
+    (ckpts / "mobilenet_v3_small-047dcff4.pth").write_bytes(b"stub-weights")
+    monkeypatch.setenv("TORCH_HOME", str(torch_home))
+
+    with running_training_service(data_dir=tmp_path / "none", runs_dir=tmp_path / "runs") as server:
+        st, _, ds = api_request(server, "GET", "/v1/training/dataset")
+        assert st == 200
+        assert ds["cached_backbones"] == {
+            "mobilenet_v3_small": True,
+            "mobilenet_v3_large": False,
+            "resnet18": False,
+            "efficientnet_b0": False,
+        }
+        assert len(ds["cache_warnings"]) == 3
+        assert any("resnet18" in msg for msg in ds["cache_warnings"])
+
+    # Also verify check_cached_backbones never imports torch in a fresh interpreter
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "from solaria_classifier.training_telemetry import check_cached_backbones; "
+                "res = check_cached_backbones(); "
+                "assert isinstance(res, dict) and 'mobilenet_v3_small' in res; "
+                "assert 'torch' not in sys.modules"
+            ),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

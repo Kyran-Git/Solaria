@@ -11,11 +11,12 @@ from pathlib import Path
 
 import torch
 from torch import nn
+from torchvision import datasets
 
-from .classes import CLASS_IDS
+from .classes import CLASS_IDS, display_name
 from .config import TrainConfig
 from .data import build_datasets, loaders
-from .evaluate import evaluate
+from .evaluate import evaluate, evaluate_test
 from .model import (
     create_backbone,
     set_backbone_frozen,
@@ -103,6 +104,72 @@ def _canonical_eval_classes(classes: list[str]) -> list[str]:
     ordered = [c for c in CLASS_IDS if c in present]
     extras = [c for c in classes if c not in CLASS_IDS]
     return ordered + extras
+
+
+def _build_test_evaluation_payload(
+    metrics: dict[str, object],
+    *,
+    epoch: int,
+    classes: list[str],
+    source_classes: list[str],
+    sample_count: int,
+) -> dict[str, object]:
+    raw_matrix: list[list[int]] = metrics["confusion_matrix"]  # type: ignore[assignment]
+    src_idx_by_label = {label: idx for idx, label in enumerate(source_classes)}
+    n = len(classes)
+    matrix = [[0] * n for _ in range(n)]
+    for i, true_label in enumerate(classes):
+        si = src_idx_by_label.get(true_label)
+        if si is None or si >= len(raw_matrix):
+            continue
+        for j, pred_label in enumerate(classes):
+            sj = src_idx_by_label.get(pred_label)
+            if sj is None or sj >= len(raw_matrix[si]):
+                continue
+            matrix[i][j] = int(raw_matrix[si][sj])
+
+    per_class: list[dict[str, object]] = []
+    for i, label in enumerate(classes):
+        support = int(sum(matrix[i]))
+        tp = int(matrix[i][i])
+        fp = int(sum(matrix[row][i] for row in range(n)) - tp)
+        fn = int(support - tp)
+        acc = (tp / support) if support else 0.0
+        precision = (tp / (tp + fp)) if (tp + fp) else 0.0
+        recall = (tp / (tp + fn)) if (tp + fn) else 0.0
+        f1 = (2.0 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
+        per_class.append(
+            {
+                "label": label,
+                "display_name": display_name(label),
+                "support": support,
+                "accuracy": round(acc, 4),
+                "precision": round(precision, 4),
+                "recall": round(recall, 4),
+                "f1": round(f1, 4),
+            }
+        )
+
+    cov_rows: list[dict[str, float]] = [
+        {
+            "threshold": float(row["threshold"]),
+            "accepted_fraction": round(float(row["accepted_fraction"]), 4),
+            "accepted_accuracy": round(float(row["accepted_accuracy"]), 4),
+        }
+        for row in metrics.get("coverage_vs_accuracy", [])  # type: ignore[union-attr]
+    ]
+    return {
+        "epoch": epoch,
+        "sample_count": sample_count,
+        "accuracy": round(float(metrics["accuracy"]), 4),
+        "macro_f1": round(float(metrics["macro_f1"]), 4),
+        "val_loss": round(float(metrics["val_loss"]), 4),
+        "classes": list(classes),
+        "confusion_matrix": matrix,
+        "per_class": per_class,
+        "coverage_vs_accuracy": cov_rows,
+        "misclassified_samples": [],
+    }
 
 
 def train(
@@ -319,7 +386,6 @@ def train(
             sample_details: list[dict[str, object]] = metrics.pop(
                 "sample_details", []
             )  # type: ignore[assignment]
-            write_json(output / "metrics.json", metrics)
 
             val_acc = float(metrics["accuracy"])
             val_loss = float(metrics["val_loss"])
@@ -328,6 +394,7 @@ def train(
                 best_acc = val_acc
                 best_loss = val_loss
                 best_epoch = epoch_num
+                write_json(output / "metrics.json", metrics)
                 save_checkpoint(
                     output / "best.pt",
                     model,
@@ -394,11 +461,36 @@ def train(
             epochs_list: list[dict[str, object]] = run_doc["epochs"]  # type: ignore[assignment]
             epochs_list.append(epoch_record)
             run_doc["best_epoch"] = best_epoch
+            if is_best:
+                run_doc["best_evaluation"] = eval_payload
             run_doc["latest_evaluation"] = eval_payload
             run_doc["phase"] = phase
             run_doc["phase_explanation"] = PHASE_EXPLANATIONS[phase]
             run_doc["model_ready"] = checkpoint_saved
             persist("epoch")
+
+        if (
+            checkpoint_saved
+            and best_epoch is not None
+            and isinstance(bundle.test, datasets.ImageFolder)
+            and len(bundle.test.samples) > 0
+        ):
+            best_state = torch.load(output / "best.pt", map_location=device, weights_only=False)
+            model.load_state_dict(best_state["model"])
+            test_metrics = evaluate_test(
+                model,
+                bundle,
+                resolved_config.batch_size,
+                resolved_config.num_workers,
+                device,
+            )
+            run_doc["test_evaluation"] = _build_test_evaluation_payload(
+                test_metrics,
+                epoch=best_epoch,
+                classes=eval_classes,
+                source_classes=list(bundle.classes),
+                sample_count=len(bundle.test.samples),
+            )
 
         run_doc["state"] = "completed"
         run_doc["phase"] = "completed"

@@ -72,6 +72,15 @@ def evaluate_quality(
     cx, cy = (float(xs.min()) + float(xs.max())) / 2, (float(ys.min()) + float(ys.max())) / 2
     if max(abs(cx / width - 0.5), abs(cy / height - 0.5)) > config.max_centre_offset:
         return failure("drawing_off_centre")
-    if float(cv2.Laplacian(gray, cv2.CV_64F).var()) < config.min_laplacian_variance:
+    blur_gray = gray
+    max_side = max(height, width)
+    if max_side > 640:
+        scale = 640.0 / max_side
+        blur_gray = cv2.resize(
+            gray,
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    if float(cv2.Laplacian(blur_gray, cv2.CV_64F).var()) < config.min_laplacian_variance:
         return failure("too_blurry")
     return QualityResult(True, None, "Quality checks passed.")

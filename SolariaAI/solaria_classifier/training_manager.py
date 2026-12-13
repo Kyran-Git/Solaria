@@ -7,6 +7,7 @@ lazily inside the dedicated ``solaria-train`` daemon thread.
 from __future__ import annotations
 
 import copy
+import importlib.util
 import json
 import math
 import os
@@ -26,6 +27,7 @@ from .training_telemetry import (
     atomic_write_json,
     build_initial_run_document,
     build_status_from_run,
+    check_cached_backbones,
     discover_default_data_dir,
     generate_run_id,
     inspect_dataset,
@@ -35,6 +37,7 @@ from .training_telemetry import (
     sanitize_error_message,
     select_tracked_samples,
     summarize_run,
+    uncached_backbone_warning,
     utc_now_iso,
     validate_run_id,
 )
@@ -233,12 +236,25 @@ class TrainingManager:
             )
             return build_status_from_run(run_doc)
 
+    def _split_manifest_path(self) -> Path | None:
+        if self.runs_dir is None:
+            return None
+        return self.runs_dir / "split_manifest.json"
+
     def dataset_info(self) -> dict[str, object]:
         torch_available = is_torch_available()
+        cached_backbones = check_cached_backbones()
+        cache_warnings = [
+            warning
+            for backbone in SUPPORTED_BACKBONES
+            if (warning := uncached_backbone_warning(backbone, cached_backbones)) is not None
+        ]
         inspection = inspect_dataset(
             self.data_dir,
             allow_synthetic_fallback=False,
             include_examples=True,
+            split_manifest_path=self._split_manifest_path(),
+            persist_split_manifest=False,
         )
         return {
             "api_version": "api_v1",
@@ -247,6 +263,8 @@ class TrainingManager:
             "dataset_source": inspection.dataset_source,
             "dataset_summary": inspection.summary,
             "supported_backbones": list(SUPPORTED_BACKBONES),
+            "cached_backbones": cached_backbones,
+            "cache_warnings": cache_warnings,
             "defaults": {
                 "mode": "demo",
                 "backbone": "mobilenet_v3_small",
@@ -337,6 +355,8 @@ class TrainingManager:
             grayscale=grayscale,
             allow_synthetic_fallback=(mode == "demo"),
             include_examples=True,
+            split_manifest_path=self._split_manifest_path(),
+            persist_split_manifest=self.runs_dir is not None,
         )
         if mode == "real" and not inspection.available:
             raise ServiceError(
@@ -395,6 +415,15 @@ class TrainingManager:
                 warnings_list.append(
                     "Run directory is read-only; storing telemetry in memory for this session."
                 )
+            if mode == "real" and effective_pretrained:
+                cache_warning = uncached_backbone_warning(
+                    config.backbone, check_cached_backbones()
+                )
+                if cache_warning is not None:
+                    env_dict = run_doc["environment"]  # type: ignore[index]
+                    warnings_list = env_dict["dataset_warnings"]  # type: ignore[index]
+                    if cache_warning not in warnings_list:
+                        warnings_list.append(cache_warning)
 
             self._cancel_event = threading.Event()
             self._current_run_id = run_id
@@ -545,6 +574,70 @@ class TrainingManager:
             with self._lock:
                 if self._active_run_id == run_id:
                     self._active_run_id = None
+
+    def export_run(self, run_id: str) -> dict[str, object]:
+        try:
+            validated = validate_run_id(run_id)
+        except ValueError as exc:
+            raise ServiceError(400, "INPUT_INVALID", str(exc)) from None
+
+        with self._lock:
+            if self._closed:
+                raise ServiceError(503, "SERVICE_UNAVAILABLE", "Service is stopping.")
+            if self._active_run_id == validated and (
+                self._thread is not None and self._thread.is_alive()
+            ):
+                raise ServiceError(
+                    409,
+                    "TRAINING_ACTIVE",
+                    "Wait for this training run to finish before exporting.",
+                )
+
+        if self.runs_dir is None:
+            raise ServiceError(
+                409,
+                "TRAINING_UNAVAILABLE",
+                "Runs directory is not configured for model export.",
+            )
+
+        run_dir = self.runs_dir / validated
+        checkpoint_path = run_dir / "best.pt"
+        if not checkpoint_path.is_file():
+            if run_dir.is_dir() or self._load_run_from_disk(validated) is not None:
+                raise ServiceError(
+                    409,
+                    "TRAINING_UNAVAILABLE",
+                    "This run has no saved PyTorch checkpoint (best.pt) to export.",
+                )
+            raise ServiceError(404, "NOT_FOUND", "Training run was not found.")
+
+        if (
+            not is_torch_available()
+            or importlib.util.find_spec("onnx") is None
+            or importlib.util.find_spec("onnxruntime") is None
+        ):
+            raise ServiceError(
+                409,
+                "TRAINING_UNAVAILABLE",
+                "Export requires PyTorch, onnx, and onnxruntime in this environment.",
+            )
+
+        from .export import export_run_to_classroom
+
+        try:
+            exported = export_run_to_classroom(self.runs_dir, validated)
+        except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+            raise ServiceError(
+                500, "INTERNAL_ERROR", sanitize_error_message(exc)
+            ) from None
+
+        return {
+            "api_version": "api_v1",
+            "run_id": validated,
+            "onnx_filename": Path(str(exported["onnx_path"])).name,
+            "parity_max_abs_error": round(float(exported["parity_max_abs_error"]), 8),
+            "metadata": exported["metadata"],
+        }
 
     def close(self, timeout: float = 5.0) -> None:
         with self._lock:

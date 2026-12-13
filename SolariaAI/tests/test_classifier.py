@@ -514,3 +514,88 @@ def test_train_freezes_pretrained_bn_stats_for_small_batches(
     )
     train_module.train(config)
     assert observed == [(True, expected_freeze_bn), (False, expected_freeze_bn)]
+
+
+def test_train_runs_evaluate_test_once_on_best_checkpoint_and_writes_best_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solaria_classifier import train as train_module
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    for split in ("train", "val", "test"):
+        for label, color in (("earth", (20, 90, 220)), ("mars", (210, 60, 40))):
+            directory = data_dir / split / label
+            directory.mkdir(parents=True)
+            for idx in range(2):
+                Image.new("RGB", (32, 32), color).save(directory / f"{idx}.png")
+
+    scripted = iter([(0.75, 0.8), (0.25, 1.9)])
+    test_calls: list[int] = []
+
+    def _fake_evaluate(model, loader, classes, device, *, criterion=None, include_predictions=False):
+        acc, val_loss = next(scripted)
+        sample_details = [
+            {
+                "index": idx,
+                "true_index": idx % len(classes),
+                "true_label": classes[idx % len(classes)],
+                "predicted_index": idx % len(classes),
+                "predicted_label": classes[idx % len(classes)],
+                "confidence": 0.8,
+                "correct": True,
+                "top3": [{"label": c, "confidence": 0.5} for c in classes[:2]],
+            }
+            for idx in range(len(loader.dataset))
+        ]
+        payload: dict[str, object] = {
+            "accuracy": acc,
+            "val_loss": val_loss,
+            "per_class_accuracy": {c: acc for c in classes},
+            "per_class_precision": {c: acc for c in classes},
+            "per_class_recall": {c: acc for c in classes},
+            "per_class_f1": {c: acc for c in classes},
+            "macro_f1": acc,
+            "coverage_vs_accuracy": [
+                {"threshold": 0.6, "accepted_fraction": 1.0, "accepted_accuracy": acc}
+            ],
+            "confusion_matrix": [[2, 0], [0, 2]],
+        }
+        if include_predictions:
+            payload["sample_details"] = sample_details
+        return payload
+
+    real_eval_test = train_module.evaluate_test
+
+    def _spy_eval_test(model, bundle, batch_size, workers, device):
+        test_calls.append(len(bundle.test))
+        return real_eval_test(model, bundle, batch_size, workers, device)
+
+    monkeypatch.setattr(train_module, "evaluate", _fake_evaluate)
+    monkeypatch.setattr(train_module, "evaluate_test", _spy_eval_test)
+
+    config = TrainConfig(
+        data_dir=str(data_dir),
+        output_dir=str(out_dir),
+        backbone="mobilenet_v3_small",
+        epochs=2,
+        warmup_epochs=1,
+        batch_size=2,
+        pretrained=False,
+        augmentation=AugmentationConfig(image_size=32),
+    )
+    train_module.train(config)
+
+    assert test_calls == [4]
+    metrics_json = json.loads((out_dir / "metrics.json").read_text(encoding="utf-8"))
+    # metrics.json must reflect best epoch (epoch 1, acc 0.75), not degraded final epoch (0.25).
+    assert metrics_json["accuracy"] == pytest.approx(0.75)
+
+    run_doc = json.loads((out_dir / "training_run.json").read_text(encoding="utf-8"))
+    assert run_doc["best_epoch"] == 1
+    assert run_doc["best_evaluation"]["epoch"] == 1
+    assert run_doc["best_evaluation"]["accuracy"] == pytest.approx(1.0)
+    assert run_doc["test_evaluation"] is not None
+    assert run_doc["test_evaluation"]["epoch"] == 1
+    assert run_doc["test_evaluation"]["sample_count"] == 4
+    assert 0.0 <= run_doc["test_evaluation"]["accuracy"] <= 1.0

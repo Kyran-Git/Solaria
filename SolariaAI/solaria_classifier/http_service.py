@@ -89,7 +89,7 @@ class ScanRuntime:
                 "workers": self.workers,
                 "timed_out": self.timed_out,
             }
-        return {
+        payload = {
             "api_version": "api_v1",
             "status": "ok",
             "version": __version__,
@@ -103,6 +103,10 @@ class ScanRuntime:
             "camera_available": False,
             "queue": queue,
         }
+        metadata = getattr(self.classifier, "metadata", None)
+        if isinstance(metadata, dict) and isinstance(metadata.get("run_id"), str):
+            payload["run_id"] = metadata["run_id"]
+        return payload
 
     def _work(self, body, request_id, scenario, label, deadline):
         with self.lock:
@@ -230,6 +234,38 @@ class ScanHandler(BaseHTTPRequestHandler):
             return runtime.training.list_runs()
         if self.command == "GET" and self.path.startswith("/v1/training/runs/"):
             return runtime.training.get_run(self.path[len("/v1/training/runs/") :])
+        if (
+            self.command == "POST"
+            and self.path.startswith("/v1/training/runs/")
+            and self.path.endswith("/export")
+        ):
+            run_id = self.path[len("/v1/training/runs/") : -len("/export")]
+            if self.headers.get("Transfer-Encoding"):
+                raise ServiceError(400, "INPUT_INVALID", "Chunked HTTP bodies are not supported.")
+            lengths = self.headers.get_all("Content-Length", [])
+            if lengths:
+                if len(lengths) != 1 or not lengths[0].isdigit():
+                    raise ServiceError(411, "INPUT_INVALID", "Supply one Content-Length header.")
+                length = int(lengths[0])
+                if length > 4096:
+                    raise ServiceError(
+                        413, "INPUT_TOO_LARGE", "Request body exceeds the route limit."
+                    )
+                if length > 0:
+                    if self.headers.get_content_type() != "application/json":
+                        raise ServiceError(
+                            415, "INPUT_INVALID", "Use Content-Type application/json."
+                        )
+                    body = self._body(4096)
+                    try:
+                        payload = json.loads(body)
+                    except (ValueError, UnicodeError):
+                        raise ServiceError(400, "INPUT_INVALID", "Supply valid JSON.") from None
+                    if not isinstance(payload, dict) or payload:
+                        raise ServiceError(
+                            400, "INPUT_INVALID", "Export payload must be an empty JSON object."
+                        )
+            return runtime.training.export_run(run_id)
         if self.command == "POST" and self.path == "/v1/training/start":
             if self.headers.get_content_type() != "application/json":
                 raise ServiceError(415, "INPUT_INVALID", "Use Content-Type application/json.")
