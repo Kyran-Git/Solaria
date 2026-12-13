@@ -429,7 +429,7 @@ def test_real_pytorch_training_over_http(tmp_path: Path) -> None:
         run_id = payload["run"]["run_id"]
         final_status = _wait_until_terminal(server, timeout_s=60.0)
         assert final_status["state"] == "completed"
-        assert final_status["model_ready"] is True
+        assert final_status["model_ready"] is False
         run_dir = runs_dir / run_id
         assert (run_dir / "best.pt").is_file()
         assert (run_dir / "resolved_config.json").is_file()
@@ -441,7 +441,7 @@ def test_real_pytorch_training_over_http(tmp_path: Path) -> None:
 
         _, _, detail = api_request(server, "GET", f"/v1/training/runs/{run_id}")
         _training_validator().validate(detail["run"])
-        assert detail["run"]["model_ready"] is True
+        assert detail["run"]["model_ready"] is False
         assert detail["run"]["config"]["pretrained"] is False
         assert len(detail["run"]["epochs"]) == 2
 
@@ -488,7 +488,7 @@ def test_real_pytorch_training_pretrained_offline_fallback_over_http(
         run_id = payload["run"]["run_id"]
         final_status = _wait_until_terminal(server, timeout_s=60.0)
         assert final_status["state"] == "completed"
-        assert final_status["model_ready"] is True
+        assert final_status["model_ready"] is False
 
         _, _, detail = api_request(server, "GET", f"/v1/training/runs/{run_id}")
         _training_validator().validate(detail["run"])
@@ -660,7 +660,35 @@ def test_t4_http_export_route_and_health_run_id(tmp_path: Path) -> None:
         assert exp_payload["onnx_filename"] == "model.onnx"
         assert exp_payload["parity_max_abs_error"] <= 1e-4
         assert exp_payload["metadata"]["run_id"] == run_id
+        assert exp_payload["restart_required"] is True
+        assert exp_payload["readiness"]["tier"] in {"not_ready", "experimental"}
+        assert exp_payload["readiness"]["ready"] is False
+        assert exp_payload["active_lesson_warning"] is None
         assert "threshold" not in exp_payload["metadata"]
+
+        # Export warns when recent reviews are present in memory (T14).
+        server.runtime.reviews.add(
+            {
+                "api_version": "api_v1",
+                "request_id": "lesson-warn-1",
+                "mock": False,
+                "quality": {"status": "pass", "reason_code": None, "hint": "Ready"},
+                "label": "earth",
+                "confidence": 0.9,
+                "accepted": True,
+                "threshold": 0.6,
+                "reason_code": None,
+                "top3": [{"label": "earth", "confidence": 0.9}],
+                "thumbnail": None,
+                "elapsed_ms": 1.0,
+            }
+        )
+        exp2_st, _, exp2_payload = api_request(
+            server, "POST", f"/v1/training/runs/{run_id}/export", {}
+        )
+        assert exp2_st == 200
+        assert exp2_payload["restart_required"] is True
+        assert exp2_payload["active_lesson_warning"] is not None
 
         # Reject invalid run_id and missing run_id
         bad_st, _, bad_payload = api_request(
@@ -723,3 +751,177 @@ def test_t5_dataset_info_reports_cached_backbones_and_warns_without_importing_to
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_t17_decision8_readiness_tier_boundaries() -> None:
+    from solaria_classifier.training_telemetry import compute_readiness_tier
+
+    mock_r = compute_readiness_tier(
+        mock=True, run_id="r1", train_images=350, test_accuracy=0.95, test_count=100
+    )
+    assert mock_r["tier"] == "not_ready" and mock_r["ready"] is False
+    assert mock_r["teacher_guidance"] == "Use Demo mode or review every scan yourself."
+
+    no_test = compute_readiness_tier(
+        mock=False, run_id="r2", train_images=70, test_accuracy=None, test_count=None
+    )
+    assert no_test["tier"] == "not_ready" and no_test["ready"] is False
+    assert no_test["ci_low"] is None and no_test["ci_high"] is None
+
+    below_20 = compute_readiness_tier(
+        mock=False, run_id="r3", train_images=70, test_accuracy=0.19, test_count=100
+    )
+    assert below_20["tier"] == "not_ready" and below_20["ready"] is False
+
+    low_acc = compute_readiness_tier(
+        mock=False, run_id="r4", train_images=350, test_accuracy=0.59, test_count=60
+    )
+    assert low_acc["tier"] == "experimental" and low_acc["ready"] is False
+    assert low_acc["teacher_guidance"] == "Expect to correct many scans."
+
+    small_n = compute_readiness_tier(
+        mock=False, run_id="r5", train_images=70, test_accuracy=0.80, test_count=49
+    )
+    assert small_n["tier"] == "experimental" and small_n["ready"] is False
+
+    ready_r = compute_readiness_tier(
+        mock=False, run_id="r6", train_images=350, test_accuracy=0.60, test_count=50
+    )
+    assert ready_r["tier"] == "ready" and ready_r["ready"] is True
+    assert ready_r["label"] == "Ready"
+    assert ready_r["test_correct"] == 30
+    assert ready_r["min_unseen_for_ready"] == 50
+    assert ready_r["ci_low"] is not None and ready_r["ci_high"] is not None
+    assert (
+        ready_r["teacher_guidance"]
+        == "Suggestions are usually right, and you still review every scan."
+    )
+
+
+def test_t6_lesson_time_lock_blocks_real_training_during_active_scans(tmp_path: Path) -> None:
+    flat_dir = tmp_path / "flat"
+    runs_dir = tmp_path / "runs"
+    _make_flat_dataset(flat_dir, per_class=4)
+
+    with running_training_service(data_dir=flat_dir, runs_dir=runs_dir) as server:
+        # In-flight scan locks real training with 409 TRAINING_UNAVAILABLE.
+        with server.runtime.lock:
+            server.runtime.active = 1
+        try:
+            st, _, payload = api_request(
+                server, "POST", "/v1/training/start", {"mode": "real", "epochs": 1}
+            )
+            assert st == 409 and payload["reason_code"] == "TRAINING_UNAVAILABLE"
+        finally:
+            with server.runtime.lock:
+                server.runtime.active = 0
+
+        # Recent non-mock review in ReviewStore also locks real training.
+        server.runtime.reviews.add(
+            {
+                "api_version": "api_v1",
+                "request_id": "real-scan-1",
+                "mock": False,
+                "quality": {"status": "pass", "reason_code": None, "hint": "Ready"},
+                "label": "mars",
+                "confidence": 0.85,
+                "accepted": True,
+                "threshold": 0.6,
+                "reason_code": None,
+                "top3": [{"label": "mars", "confidence": 0.85}],
+                "thumbnail": None,
+                "elapsed_ms": 1.0,
+            }
+        )
+        st2, _, payload2 = api_request(
+            server, "POST", "/v1/training/start", {"mode": "real", "epochs": 1}
+        )
+        assert st2 == 409 and payload2["reason_code"] == "TRAINING_UNAVAILABLE"
+
+        # Demo mode remains allowed.
+        demo_st, _, _ = api_request(
+            server,
+            "POST",
+            "/v1/training/start",
+            {"mode": "demo", "epochs": 1, "warmup_epochs": 0, "step_delay_ms": 0},
+        )
+        assert demo_st == 200
+        _wait_until_terminal(server)
+
+
+def test_t19_orphaned_running_run_marked_failed_on_startup(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    orphan_id = "20261213T010203Z_dead01"
+    orphan_dir = runs_dir / orphan_id
+    orphan_dir.mkdir(parents=True)
+    orphan_doc = {
+        "schema_version": "training_run_v1",
+        "run_id": orphan_id,
+        "mode": "real",
+        "state": "running",
+        "phase": "fine_tuning",
+        "phase_explanation": "Fine-tuning in progress.",
+        "created_at": "2026-12-13T01:02:03+00:00",
+        "started_at": "2026-12-13T01:02:03+00:00",
+        "finished_at": None,
+        "duration_seconds": 12.5,
+        "model_ready": True,
+        "error": None,
+        "config": {
+            "backbone": "mobilenet_v3_small",
+            "epochs": 10,
+            "warmup_epochs": 2,
+            "batch_size": 8,
+            "learning_rate": 0.001,
+            "fine_tune_learning_rate": 0.0001,
+            "image_size": 224,
+            "grayscale": False,
+            "seed": 42,
+            "pretrained": True,
+            "augmentation": {},
+        },
+        "environment": {
+            "device": "cpu",
+            "torch_available": True,
+            "dataset_source": "flat_folder",
+            "dataset_warnings": [],
+        },
+        "dataset_summary": {
+            "classes": list(CLASS_IDS),
+            "total_images": 100,
+            "splits": {"train": 70, "val": 20, "test": 10},
+            "per_class": [
+                {"label": c, "display_name": c.title(), "train": 7, "val": 2, "test": 1, "total": 10}
+                for c in CLASS_IDS
+            ],
+            "balance_status": "balanced",
+            "balance_note": "Balanced.",
+            "preprocessing_steps": [{"step": 1, "title": "Resize", "description": "Resize."}],
+            "augmentation_examples": [],
+        },
+        "tracked_samples": [],
+        "epochs": [],
+        "best_epoch": None,
+        "best_evaluation": None,
+        "test_evaluation": None,
+        "latest_evaluation": None,
+    }
+    (orphan_dir / "training_run.json").write_text(json.dumps(orphan_doc), encoding="utf-8")
+
+    with running_training_service(data_dir=tmp_path / "none", runs_dir=runs_dir) as server:
+        # /v1/training/status stays idle on startup (SolariaMC-safe).
+        st, _, status_payload = api_request(server, "GET", "/v1/training/status")
+        assert st == 200 and status_payload["state"] == "idle"
+
+        # Orphaned run on disk and via API is reconciled to failed.
+        run_st, _, detail = api_request(server, "GET", f"/v1/training/runs/{orphan_id}")
+        assert run_st == 200
+        run_doc = detail["run"]
+        assert run_doc["state"] == "failed"
+        assert run_doc["phase"] == "failed"
+        assert run_doc["model_ready"] is False
+        assert run_doc["finished_at"] is not None
+        assert run_doc["error"] == "Interrupted by service restart before completion."
+
+        disk_doc = json.loads((orphan_dir / "training_run.json").read_text(encoding="utf-8"))
+        assert disk_doc["state"] == "failed" and disk_doc["model_ready"] is False

@@ -244,14 +244,20 @@
     }
   }
 
+  function shouldPollTraining() {
+    if (!connected || (typeof document !== "undefined" && document.hidden)) return false;
+    if (activeTab === "training") return true;
+    return Boolean(statusInfo && statusInfo.state === "running");
+  }
+
   function schedulePoll() {
     stopPolling();
-    if (!connected) return;
+    if (!shouldPollTraining()) return;
     const isRunning = statusInfo && statusInfo.state === "running";
-    const intervalMs = isRunning ? 1500 : 6000;
+    const intervalMs = activeTab === "training" ? (isRunning ? 1500 : 6000) : 6000;
     const capturedGen = sessionGen;
     pollTimer = setTimeout(() => {
-      if (!connected || capturedGen !== sessionGen) return;
+      if (!shouldPollTraining() || capturedGen !== sessionGen) return;
       pollTick(capturedGen);
     }, intervalMs);
   }
@@ -2152,8 +2158,9 @@
   }
 
   function scheduleChartRedraw() {
-    if (activeTab !== "training") return;
+    if (activeTab !== "training" || (typeof document !== "undefined" && document.hidden)) return;
     requestAnimationFrame(() => {
+      if (activeTab !== "training" || (typeof document !== "undefined" && document.hidden)) return;
       if (audience === "developer") {
         renderDeveloperCharts();
         renderDeveloperDatasetCanvas();
@@ -2287,7 +2294,10 @@
           }
         }
       }
-      if (connected && capturedGen === sessionGen) renderAll();
+      if (connected && capturedGen === sessionGen) {
+        if (activeTab === "training" || transitioned) renderAll();
+        else renderVerdictCard();
+      }
     } catch (_err) {
       // Background polling avoids noisy notice overrides; 401 is handled by bridge.request
     } finally {
@@ -2547,7 +2557,7 @@
       renderClassroomAccuracyChart();
       playTimer = setInterval(() => {
         const total = currentRun?.epochs?.length || 0;
-        if (total < 2 || prefersReducedMotion()) {
+        if ((typeof document !== "undefined" && document.hidden) || activeTab !== "training" || total < 2 || prefersReducedMotion()) {
           stopPlayback();
           return;
         }
@@ -2559,6 +2569,25 @@
       updatePlayButtonLabel();
     });
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (typeof document !== "undefined" && document.hidden) {
+      stopPolling();
+      stopPlayback();
+      return;
+    }
+    if (!connected) return;
+    if (activeTab === "training") {
+      scheduleChartRedraw();
+      if (!datasetInfo) loadInitial(sessionGen);
+      else pollTick(sessionGen);
+    } else if (activeTab === "how") {
+      if (!datasetInfo) loadInitial(sessionGen);
+      else schedulePoll();
+    } else if (statusInfo && statusInfo.state === "running") {
+      pollTick(sessionGen);
+    }
+  });
 
   window.addEventListener("resize", scheduleChartRedraw);
 
@@ -2612,6 +2641,13 @@
       } else {
         activeTab = "scans";
       }
+      if (activeTab !== "training") {
+        stopPlayback();
+      }
+      if (typeof document !== "undefined" && document.hidden) {
+        stopPolling();
+        return;
+      }
       if (activeTab === "training") {
         scheduleChartRedraw();
         if (connected) {
@@ -2623,7 +2659,10 @@
           loadInitial(sessionGen);
         } else {
           renderPreprocessingAndAugmentations();
+          schedulePoll();
         }
+      } else {
+        schedulePoll();
       }
     },
   };

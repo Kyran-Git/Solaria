@@ -3,9 +3,11 @@
   const el = (id) => document.getElementById(id);
   let token = "", health = null, records = [], selected = null;
   let busy = false, generation = 0, timer = null, activeTab = "scans";
+  let lastRetention = null, dirtyWhileHidden = false, pendingDetailReset = false, pendingStaleNotice = false;
   const playerNumbers = new Map();
   const playerExpanded = new Map();
   const text = (id, value) => { el(id).textContent = value; };
+  const isPageHidden = () => Boolean(typeof document !== "undefined" && document.hidden);
 
   const TABS = [
     { name: "scans", tabId: "tab-scans", panelId: "workspace-scans" },
@@ -92,6 +94,8 @@
   function controls() {
     const connected = Boolean(token && health);
     const hasScans = connected && records.length > 0;
+    const isReject = el("decision").value === "reject";
+    const hasLabelChoice = Boolean(el("override-label").value);
     const hostLabel = window.location.host || window.location.origin;
     el("token").disabled = busy || connected;
     el("token-field-wrap").hidden = connected;
@@ -103,7 +107,10 @@
     el("expand-all").disabled = busy || !hasScans;
     el("collapse-all").disabled = busy || !hasScans;
     el("clear-selection").disabled = busy || !selected;
-    el("save-override").disabled = busy || !connected || !selected || selected.prediction.quality.status !== "pass" || selected.revision >= 20;
+    el("override-label-wrap").hidden = isReject;
+    el("override-label").disabled = busy || !connected || !selected || isReject;
+    el("override-label").required = !isReject;
+    el("save-override").disabled = busy || !connected || !selected || selected.prediction.quality.status !== "pass" || selected.revision >= 20 || (!isReject && !hasLabelChoice);
     text("connection-badge-text", connected ? `Connected · ${hostLabel}` : "Not connected · Connect");
     el("connection-badge").className = `connection-btn${connected ? " is-connected" : ""}`;
   }
@@ -154,6 +161,7 @@
     generation++;
     clearTimeout(timer);
     token = ""; health = null; records = []; selected = null;
+    lastRetention = null; dirtyWhileHidden = false; pendingDetailReset = false; pendingStaleNotice = false;
     playerNumbers.clear();
     playerExpanded.clear();
     el("token").value = "";
@@ -238,7 +246,10 @@
     text("quality", `${p.quality.status}${p.reason_code ? ` · ${p.reason_code}` : ""}`);
     text("quality-hint", p.quality.hint);
     el("quality-hint").className = p.quality.status === "pass" ? "quality-hint" : "quality-hint is-fail";
-    text("final-result", `${record.final_label} · ${record.accepted ? "accepted" : "not accepted"} · ${record.decider} · rev ${record.revision}`);
+    const isTeacherRejected = !record.accepted && record.decider === "teacher";
+    text("final-result", isTeacherRejected
+      ? `rejected (rescan requested) · ${record.decider} · rev ${record.revision}`
+      : `${record.final_label} · ${record.accepted ? "accepted" : "not accepted"} · ${record.decider} · rev ${record.revision}`);
     el("thumbnail").hidden = !p.thumbnail;
     el("thumbnail").removeAttribute("src");
     if (p.thumbnail && p.thumbnail.content_type === "image/png") el("thumbnail").src = `data:image/png;base64,${p.thumbnail.base64}`;
@@ -253,8 +264,9 @@
     }));
     if (reset) {
       el("override-note").value = "";
-      el("override-label").value = health && health.classes.includes(record.final_label) ? record.final_label : (health?.classes[0] || "");
-      el("decision").value = record.accepted ? "approve" : "reject";
+      const hasValidClass = Boolean(health && health.classes.includes(record.final_label));
+      el("override-label").value = (hasValidClass && !isTeacherRejected) ? record.final_label : "";
+      el("decision").value = isTeacherRejected ? "reject" : "approve";
     }
     if (record.overrides.length === 0) {
       el("history").className = "well empty-history";
@@ -265,7 +277,8 @@
       el("history").className = "well";
       el("history").replaceChildren(...record.overrides.map((entry) => {
         const item = document.createElement("li");
-        item.textContent = `${new Date(entry.at).toLocaleString()} · ${entry.label} · ${entry.note || "No note"}`;
+        const decisionLabel = entry.accepted === false ? "rejected (rescan requested)" : entry.label;
+        item.textContent = `${new Date(entry.at).toLocaleString()} · ${decisionLabel} · ${entry.note || "No note"}`;
         return item;
       }));
     }
@@ -300,8 +313,9 @@
 
     const subRow = document.createElement("div");
     subRow.className = "scan-row-sub";
+    const isTeacherRejected = !record.accepted && record.decider === "teacher";
     const effSpan = document.createElement("span");
-    effSpan.textContent = `${record.final_label}${p.mock ? " · MOCK" : ""}`;
+    effSpan.textContent = `${isTeacherRejected ? "rejected" : record.final_label}${p.mock ? " · MOCK" : ""}`;
     const statusInfo = statusForScan(record);
     const statusTag = document.createElement("span");
     statusTag.className = `status-tag ${statusInfo.tone}`;
@@ -383,10 +397,25 @@
     }));
   }
 
-  async function refresh() {
-    const nextHealth = await api("/v1/health");
-    const feed = await api("/v1/reviews");
-    health = nextHealth; records = feed.reviews;
+  function syncOverrideLabelOptions() {
+    if (!health || el("override-label").options.length) return;
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.disabled = true;
+    placeholder.textContent = "Choose a Solar System body...";
+    el("override-label").replaceChildren(
+      placeholder,
+      ...health.classes.map((label) => {
+        const option = document.createElement("option");
+        option.value = label;
+        option.textContent = label;
+        return option;
+      })
+    );
+  }
+
+  function applyHealthAndFeedToDom() {
+    if (!health) return;
     text("mode", health.mock ? "MOCK · synthetic" : "ONNX · inference");
     text("model", health.model);
     text("threshold", `${(health.threshold * 100).toFixed(0)}%`);
@@ -402,24 +431,47 @@
     });
     el("classes").replaceChildren(classesLabel, ...classChips);
     el("mock-warning").hidden = !health.mock;
-    if (!el("override-label").options.length) el("override-label").replaceChildren(...health.classes.map((label) => {
-      const option = document.createElement("option"); option.value = label; option.textContent = label; return option;
-    }));
-    text("retention", `Refresh every 3 seconds · newest ${feed.retention.capacity} scans · ${feed.retention.ttl_seconds / 3600} hour expiry · memory only`);
+    syncOverrideLabelOptions();
+    if (lastRetention) {
+      text("retention", `Refresh every 3 seconds · newest ${lastRetention.capacity} scans · ${lastRetention.ttl_seconds / 3600} hour expiry · memory only`);
+    }
+    if (pendingDetailReset) {
+      pendingDetailReset = false;
+      renderDetail(null);
+    } else if (selected) {
+      text("application-status", selected.application ? `Minecraft: ${selected.application.status} · revision ${selected.application.revision} (not a travel confirmation)` : "Minecraft has not acknowledged this decision.");
+    }
+    if (pendingStaleNotice) {
+      pendingStaleNotice = false;
+      notice("This review changed in another console. Select its row again before overriding.", "warning");
+    }
+    renderFeed();
+    controls();
+  }
+
+  async function refresh() {
+    const nextHealth = await api("/v1/health");
+    const feed = await api("/v1/reviews");
+    health = nextHealth; records = feed.reviews; lastRetention = feed.retention;
     if (selected) {
       const next = records.find((record) => record.scan_id === selected.scan_id);
       // Do not silently replace a revision while the teacher is composing an override.
       // The server will reject stale submissions; selecting the row reloads it.
       if (next && next.revision === selected.revision) {
         selected = next;
-        text("application-status", next.application ? `Minecraft: ${next.application.status} · revision ${next.application.revision} (not a travel confirmation)` : "Minecraft has not acknowledged this decision.");
-      }
-      if (!next) renderDetail(null);
-      else if (next.revision !== selected.revision) {
-        notice("This review changed in another console. Select its row again before overriding.", "warning");
+      } else if (!next) {
+        selected = null;
+        pendingDetailReset = true;
+      } else if (next.revision !== selected.revision) {
+        pendingStaleNotice = true;
       }
     }
-    renderFeed(); controls();
+    if (isPageHidden()) {
+      dirtyWhileHidden = true;
+      return;
+    }
+    dirtyWhileHidden = false;
+    applyHealthAndFeedToDom();
   }
 
   function schedule() {
@@ -510,11 +562,22 @@
     renderDetail(null, true);
     renderFeed();
   });
+  el("override-label").addEventListener("change", controls);
+  el("decision").addEventListener("change", controls);
   el("override-form").addEventListener("submit", (event) => {
     event.preventDefault();
     if (!selected) return;
     const record = selected;
-    const payload = { label: el("override-label").value, note: el("override-note").value, revision: record.revision, accepted: el("decision").value === "approve" };
+    const isApprove = el("decision").value === "approve";
+    const chosenLabel = el("override-label").value;
+    if (isApprove && !chosenLabel) return;
+    const fallbackLabel = (health && Array.isArray(health.classes) && health.classes[0]) || "earth";
+    const payload = {
+      label: isApprove ? chosenLabel : fallbackLabel,
+      note: el("override-note").value,
+      revision: record.revision,
+      accepted: isApprove,
+    };
     action(async () => {
       const result = await api(`/v1/reviews/${record.scan_id}/override`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
@@ -523,6 +586,15 @@
       await refresh();
       notice("Teacher decision saved. Wait for Minecraft acknowledgement below; this is not a build or travel confirmation.", "success");
     });
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (isPageHidden() || !token || !health) return;
+    if (dirtyWhileHidden) {
+      dirtyWhileHidden = false;
+      applyHealthAndFeedToDom();
+    }
+    if (!busy) action(refresh);
   });
 
   window.SolariaDashboard = {

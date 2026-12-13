@@ -29,6 +29,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from .classes import CLASS_IDS, display_name, is_valid_class
 from .config import SPLIT_RATIOS, TrainConfig
+from .writer_eval import wilson_ci
 
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SUPPORTED_BACKBONES: tuple[str, ...] = (
@@ -527,7 +528,7 @@ def _split_flat_class_files(
 
 
 def _sample_id_for(label: str, split: str, idx: int, source_key: str) -> str:
-    digest = hashlib.sha1(f"{label}:{split}:{idx}:{source_key}".encode("utf-8")).hexdigest()[:6]
+    digest = hashlib.sha1(f"{label}:{split}:{idx}:{source_key}".encode()).hexdigest()[:6]
     return f"{label}_{split}_{idx}_{digest}"
 
 
@@ -562,7 +563,7 @@ def _build_augmentation_examples(
 
         scale_hi = float(scale_jitter[1]) if len(scale_jitter) == 2 else 1.15
         zoom_factor = max(1.08, min(1.25, scale_hi))
-        zoom_dim = max(96, int(round(96 * zoom_factor)))
+        zoom_dim = max(96, round(96 * zoom_factor))
         zoomed_full = base_padded.resize((zoom_dim, zoom_dim), Image.Resampling.BILINEAR)
         left = (zoom_dim - 96) // 2
         top = (zoom_dim - 96) // 2
@@ -582,7 +583,7 @@ def _build_augmentation_examples(
                     {
                         "name": "Tilted",
                         "caption": (
-                            f"Rotated {int(round(angle))} deg so tilted drawings stay recognizable."
+                            f"Rotated {round(angle)} deg so tilted drawings stay recognizable."
                         ),
                         "thumbnail": encode_thumbnail(tilted),
                     },
@@ -1130,6 +1131,110 @@ def build_evaluation_payload(
     }
 
 
+def compute_readiness_tier(
+    *,
+    mock: bool,
+    run_id: str | None,
+    train_images: int | None,
+    test_accuracy: float | None,
+    test_count: int | None,
+) -> dict[str, object]:
+    """Compute server-side Decision 8 readiness tier from the unseen test score."""
+    clean_run_id = run_id if isinstance(run_id, str) and run_id else None
+    clean_train = (
+        int(train_images)
+        if type(train_images) is int and train_images >= 0
+        else None
+    )
+    clean_count = (
+        int(test_count)
+        if type(test_count) is int and test_count > 0
+        else None
+    )
+    clean_acc: float | None = None
+    if (
+        not isinstance(test_accuracy, bool)
+        and isinstance(test_accuracy, (int, float))
+        and math.isfinite(float(test_accuracy))
+        and 0.0 <= float(test_accuracy) <= 1.0
+    ):
+        clean_acc = round(float(test_accuracy), 4)
+
+    test_correct: int | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    if clean_acc is not None and clean_count is not None:
+        test_correct = max(0, min(clean_count, round(clean_acc * clean_count)))
+        ci_low, ci_high = wilson_ci(test_correct, clean_count)
+
+    if mock or clean_acc is None or clean_count is None or clean_acc < 0.20:
+        tier = "not_ready"
+        label = "Not ready"
+        guidance = "Use Demo mode or review every scan yourself."
+    elif clean_count >= 50 and clean_acc >= 0.60:
+        tier = "ready"
+        label = "Ready"
+        guidance = "Suggestions are usually right, and you still review every scan."
+    else:
+        tier = "experimental"
+        label = "Experimental"
+        guidance = "Expect to correct many scans."
+
+    return {
+        "mock": bool(mock),
+        "run_id": clean_run_id,
+        "train_images": clean_train,
+        "test_correct": test_correct,
+        "test_count": clean_count,
+        "test_accuracy": clean_acc,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "min_unseen_for_ready": 50,
+        "tier": tier,
+        "label": label,
+        "ready": tier == "ready",
+        "teacher_guidance": guidance,
+    }
+
+
+def readiness_from_run(run_doc: dict[str, object]) -> dict[str, object]:
+    """Derive Decision 8 readiness tier from a training run document."""
+    is_mock = run_doc.get("mode") != "real"
+    run_id = run_doc.get("run_id")
+    train_images: int | None = None
+    summary = run_doc.get("dataset_summary")
+    if isinstance(summary, dict):
+        splits = summary.get("splits")
+        if isinstance(splits, dict) and type(splits.get("train")) is int:
+            train_images = int(splits["train"])
+
+    test_accuracy: float | None = None
+    test_count: int | None = None
+    test_eval = run_doc.get("test_evaluation")
+    if isinstance(test_eval, dict):
+        raw_acc = test_eval.get("accuracy")
+        if not isinstance(raw_acc, bool) and isinstance(raw_acc, (int, float)):
+            test_accuracy = float(raw_acc)
+        if type(test_eval.get("sample_count")) is int:
+            test_count = int(test_eval["sample_count"])
+        elif isinstance(test_eval.get("per_class"), list):
+            support_sum = sum(
+                int(row["support"])
+                for row in test_eval["per_class"]
+                if isinstance(row, dict) and type(row.get("support")) is int
+            )
+            if support_sum > 0:
+                test_count = support_sum
+
+    return compute_readiness_tier(
+        mock=is_mock,
+        run_id=str(run_id) if isinstance(run_id, str) else None,
+        train_images=train_images,
+        test_accuracy=test_accuracy,
+        test_count=test_count,
+    )
+
+
 def build_initial_run_document(
     *,
     run_id: str,
@@ -1545,7 +1650,7 @@ def run_demo_training(
         run_doc["model_ready"] = False
         emit()
         return run_doc
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- record unexpected demo worker error in run telemetry
         run_doc["state"] = "failed"
         run_doc["phase"] = "failed"
         run_doc["phase_explanation"] = PHASE_EXPLANATIONS["failed"]

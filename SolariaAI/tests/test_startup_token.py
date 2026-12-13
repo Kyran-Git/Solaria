@@ -1,7 +1,6 @@
 """Persistent credentials are generated once and never disclosed in output."""
 
 import os
-from http.client import HTTPConnection
 
 import pytest
 

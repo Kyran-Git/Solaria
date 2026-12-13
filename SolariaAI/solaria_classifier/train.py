@@ -33,6 +33,7 @@ from .training_telemetry import (
     build_initial_run_document,
     generate_run_id,
     inspect_dataset,
+    readiness_from_run,
     sanitize_error_message,
     select_tracked_samples,
     utc_now_iso,
@@ -466,7 +467,7 @@ def train(
             run_doc["latest_evaluation"] = eval_payload
             run_doc["phase"] = phase
             run_doc["phase_explanation"] = PHASE_EXPLANATIONS[phase]
-            run_doc["model_ready"] = checkpoint_saved
+            run_doc["model_ready"] = False
             persist("epoch")
 
         if (
@@ -496,7 +497,7 @@ def train(
         run_doc["phase"] = "completed"
         run_doc["phase_explanation"] = PHASE_EXPLANATIONS["completed"]
         run_doc["finished_at"] = utc_now_iso()
-        run_doc["model_ready"] = checkpoint_saved
+        run_doc["model_ready"] = bool(readiness_from_run(run_doc)["ready"])
         persist("completed")
         return output / "best.pt"
     except TrainingCancelled:
@@ -504,7 +505,7 @@ def train(
         run_doc["phase"] = "cancelled"
         run_doc["phase_explanation"] = PHASE_EXPLANATIONS["cancelled"]
         run_doc["finished_at"] = utc_now_iso()
-        run_doc["model_ready"] = checkpoint_saved
+        run_doc["model_ready"] = False
         persist("cancelled")
         raise
     except Exception as exc:
@@ -513,6 +514,6 @@ def train(
         run_doc["phase_explanation"] = PHASE_EXPLANATIONS["failed"]
         run_doc["error"] = sanitize_error_message(exc)
         run_doc["finished_at"] = utc_now_iso()
-        run_doc["model_ready"] = checkpoint_saved
+        run_doc["model_ready"] = False
         persist("failed")
         raise

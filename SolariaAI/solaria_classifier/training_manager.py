@@ -28,6 +28,7 @@ from .training_telemetry import (
     build_initial_run_document,
     build_status_from_run,
     check_cached_backbones,
+    compute_readiness_tier,
     discover_default_data_dir,
     generate_run_id,
     inspect_dataset,
@@ -189,6 +190,28 @@ class TrainingManager:
         self._thread: threading.Thread | None = None
         self._cancel_event = threading.Event()
         self._closed = False
+        self._reconcile_orphaned_runs()
+
+    def _reconcile_orphaned_runs(self) -> None:
+        if self.runs_dir is None or not self.runs_dir.is_dir():
+            return
+        try:
+            entries = list(self.runs_dir.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.is_dir() or not RUN_ID_PATTERN.fullmatch(entry.name):
+                continue
+            loaded = self._load_run_from_disk(entry.name)
+            if loaded is None or loaded.get("state") != "running":
+                continue
+            loaded["state"] = "failed"
+            loaded["phase"] = "failed"
+            loaded["phase_explanation"] = PHASE_EXPLANATIONS["failed"]
+            loaded["model_ready"] = False
+            loaded["finished_at"] = utc_now_iso()
+            loaded["error"] = "Interrupted by service restart before completion."
+            self._persist_run(loaded)
 
     def _cache_put(self, run_id: str, run_doc: dict[str, object]) -> None:
         self._runs_cache[run_id] = copy.deepcopy(run_doc)
@@ -559,7 +582,7 @@ class TrainingManager:
                     )
                 except TrainingCancelled:
                     pass
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- record unexpected worker error in run telemetry
             with self._lock:
                 failed_doc = copy.deepcopy(self._runs_cache.get(run_id))
             if failed_doc is not None and failed_doc.get("state") == "running":
@@ -575,7 +598,9 @@ class TrainingManager:
                 if self._active_run_id == run_id:
                     self._active_run_id = None
 
-    def export_run(self, run_id: str) -> dict[str, object]:
+    def export_run(
+        self, run_id: str, *, active_lesson_warning: str | None = None
+    ) -> dict[str, object]:
         try:
             validated = validate_run_id(run_id)
         except ValueError as exc:
@@ -631,12 +656,23 @@ class TrainingManager:
                 500, "INTERNAL_ERROR", sanitize_error_message(exc)
             ) from None
 
+        meta = exported["metadata"]
+        readiness = compute_readiness_tier(
+            mock=False,
+            run_id=meta.get("run_id") if isinstance(meta, dict) else validated,
+            train_images=meta.get("train_images") if isinstance(meta, dict) else None,
+            test_accuracy=meta.get("test_accuracy") if isinstance(meta, dict) else None,
+            test_count=meta.get("test_count") if isinstance(meta, dict) else None,
+        )
         return {
             "api_version": "api_v1",
             "run_id": validated,
             "onnx_filename": Path(str(exported["onnx_path"])).name,
             "parity_max_abs_error": round(float(exported["parity_max_abs_error"]), 8),
-            "metadata": exported["metadata"],
+            "metadata": meta,
+            "restart_required": True,
+            "readiness": readiness,
+            "active_lesson_warning": active_lesson_warning,
         }
 
     def close(self, timeout: float = 5.0) -> None:

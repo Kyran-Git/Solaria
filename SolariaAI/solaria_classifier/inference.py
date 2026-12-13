@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 from .classes import CLASS_IDS
+from .training_telemetry import compute_readiness_tier
 
 
 class MockClassifier:
@@ -21,6 +22,15 @@ class MockClassifier:
         result = np.full(len(self.classes), 0.08 / (len(self.classes) - 1))
         result[self.classes.index(label or "earth")] = 0.92
         return result
+
+    def readiness(self) -> dict[str, object]:
+        return compute_readiness_tier(
+            mock=True,
+            run_id=None,
+            train_images=None,
+            test_accuracy=None,
+            test_count=None,
+        )
 
 
 class OnnxClassifier:
@@ -50,7 +60,12 @@ class OnnxClassifier:
             or (self.std <= 0).any()
         ):
             raise ValueError("Invalid metadata normalisation.")
-        self.session = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        options.inter_op_num_threads = 1
+        self.session = ort.InferenceSession(
+            str(model), sess_options=options, providers=["CPUExecutionProvider"]
+        )
         inputs = self.session.get_inputs()
         if len(inputs) != 1 or inputs[0].type != "tensor(float)":
             raise ValueError("Expected one float image input.")
@@ -79,3 +94,12 @@ class OnnxClassifier:
         shifted = logits[0].astype(np.float64) - float(logits.max())
         probabilities = np.exp(shifted)
         return probabilities / probabilities.sum()
+
+    def readiness(self) -> dict[str, object]:
+        return compute_readiness_tier(
+            mock=False,
+            run_id=self.metadata.get("run_id"),
+            train_images=self.metadata.get("train_images"),
+            test_accuracy=self.metadata.get("test_accuracy"),
+            test_count=self.metadata.get("test_count"),
+        )
