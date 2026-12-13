@@ -599,3 +599,131 @@ def test_train_runs_evaluate_test_once_on_best_checkpoint_and_writes_best_metric
     assert run_doc["test_evaluation"]["epoch"] == 1
     assert run_doc["test_evaluation"]["sample_count"] == 4
     assert 0.0 <= run_doc["test_evaluation"]["accuracy"] <= 1.0
+
+
+def test_c6_unified_val_loss_checkpointing_and_early_stopping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solaria_classifier import train as train_module
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    for split in ("train", "val", "test"):
+        for label, color in (("earth", (20, 90, 220)), ("mars", (210, 60, 40))):
+            directory = data_dir / split / label
+            directory.mkdir(parents=True)
+            for idx in range(2):
+                Image.new("RGB", (32, 32), color).save(directory / f"{idx}.png")
+
+    # Epoch 1 (warmup): loss=1.50, acc=0.50 -> best
+    # Epoch 2 (ft): loss=1.10, acc=0.50 -> best (lower val_loss)
+    # Epoch 3 (ft): loss=1.10, acc=0.75 -> best (val_loss tie <=1e-4, higher acc), es_wait=1
+    # Epoch 4 (ft): loss=1.30, acc=0.75 -> not best, es_wait=2 -> triggers early stop (patience=2)
+    scripted = iter([(0.50, 1.50), (0.50, 1.10), (0.75, 1.10), (0.75, 1.30), (0.75, 1.40)])
+
+    def _fake_evaluate(model, loader, classes, device, *, criterion=None, include_predictions=False):
+        acc, val_loss = next(scripted)
+        sample_details = [
+            {
+                "index": idx,
+                "true_index": idx % len(classes),
+                "true_label": classes[idx % len(classes)],
+                "predicted_index": idx % len(classes),
+                "predicted_label": classes[idx % len(classes)],
+                "confidence": 0.4,
+                "correct": True,
+                "top3": [{"label": c, "confidence": 0.4} for c in classes[:2]],
+            }
+            for idx in range(len(loader.dataset))
+        ]
+        payload: dict[str, object] = {
+            "accuracy": acc,
+            "val_loss": val_loss,
+            "per_class_accuracy": {c: acc for c in classes},
+            "per_class_precision": {c: acc for c in classes},
+            "per_class_recall": {c: acc for c in classes},
+            "per_class_f1": {c: acc for c in classes},
+            "macro_f1": acc,
+            "coverage_vs_accuracy": [
+                {
+                    "threshold": 0.9,
+                    "accepted_count": 0,
+                    "total_count": 4,
+                    "accepted_fraction": 0.0,
+                    "accepted_accuracy": None,
+                }
+            ],
+            "confusion_matrix": [[2, 0], [0, 2]],
+        }
+        if include_predictions:
+            payload["sample_details"] = sample_details
+        return payload
+
+    monkeypatch.setattr(train_module, "evaluate", _fake_evaluate)
+
+    config = TrainConfig(
+        data_dir=str(data_dir),
+        output_dir=str(out_dir),
+        backbone="mobilenet_v3_small",
+        epochs=10,
+        warmup_epochs=1,
+        batch_size=2,
+        pretrained=False,
+        early_stopping=True,
+        early_stopping_patience=2,
+        augmentation=AugmentationConfig(image_size=32),
+    )
+    train_module.train(config)
+
+    run_doc = json.loads((out_dir / "training_run.json").read_text(encoding="utf-8"))
+    assert len(run_doc["epochs"]) == 4
+    assert [ep["is_best"] for ep in run_doc["epochs"]] == [True, True, True, False]
+    assert run_doc["best_epoch"] == 3
+    assert run_doc["early_stopped"] is True
+    assert run_doc["stopped_epoch"] == 4
+    # T8: empty coverage threshold row reports None instead of 0.0 plus integer counts.
+    cov_90 = next(
+        row
+        for row in run_doc["best_evaluation"]["coverage_vs_accuracy"]
+        if row["threshold"] == 0.9
+    )
+    assert cov_90["accepted_count"] == 0
+    assert cov_90["total_count"] == 4
+    assert cov_90["accepted_accuracy"] is None
+
+
+def test_t20_reason_code_catalogue_completeness_and_plain_style() -> None:
+    from solaria_classifier.reason_codes import REASON_CODE_CATALOGUE, describe_reason_code
+
+    expected_codes = {
+        "CONF_BELOW_THRESHOLD",
+        "no_drawing_found",
+        "too_blurry",
+        "too_dark",
+        "too_bright",
+        "low_contrast",
+        "drawing_too_small",
+        "drawing_off_centre",
+        "QUALITY_REJECTED",
+        "REVIEW_CONFLICT",
+        "NOT_FOUND",
+        "UNAUTHORIZED",
+        "SERVICE_TOKEN_MISSING",
+        "SERVICE_UNAVAILABLE",
+        "MODEL_UNAVAILABLE",
+        "QUEUE_FULL",
+        "SCAN_TIMEOUT",
+        "INPUT_INVALID",
+        "INTERNAL_ERROR",
+        "TRAINING_UNAVAILABLE",
+        "TRAINING_ACTIVE",
+        "TRAINING_NOT_ACTIVE",
+    }
+    assert expected_codes.issubset(set(REASON_CODE_CATALOGUE))
+    for code in expected_codes:
+        entry = describe_reason_code(code)
+        assert entry is not None and entry["code"] == code
+        assert set(entry) == {"code", "audience", "teacher_message", "student_message", "action"}
+        for value in entry.values():
+            assert isinstance(value, str) and value.strip()
+            assert "\u2014" not in value and ";" not in value

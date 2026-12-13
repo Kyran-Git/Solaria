@@ -603,6 +603,80 @@ def _build_augmentation_examples(
     return examples
 
 
+def _build_how_it_works_samples(
+    records_by_split: dict[str, list[DatasetRecord]],
+    classes: list[str],
+    *,
+    rotation: float = 12.0,
+    scale_jitter: tuple[float, float] = (0.85, 1.15),
+    grayscale: bool = False,
+    seed: int = 42,
+) -> list[dict[str, object]]:
+    """Build real per-step before/after thumbnails for one drawing per class (up to 10)."""
+    val_by_class: dict[str, list[DatasetRecord]] = defaultdict(list)
+    for rec in records_by_split.get("val", []):
+        val_by_class[rec.label].append(rec)
+    train_by_class: dict[str, list[DatasetRecord]] = defaultdict(list)
+    for rec in records_by_split.get("train", []):
+        train_by_class[rec.label].append(rec)
+
+    rng = random.Random(f"tracked:{seed}")
+    angle = max(6.0, min(18.0, float(rotation) or 12.0))
+    scale_hi = float(scale_jitter[1]) if len(scale_jitter) == 2 else 1.15
+    zoom_factor = max(1.08, min(1.25, scale_hi))
+    samples: list[dict[str, object]] = []
+
+    for label in classes[:10]:
+        val_candidates = list(val_by_class.get(label, []))
+        if val_candidates:
+            rng.shuffle(val_candidates)
+            chosen = val_candidates[0]
+        else:
+            train_candidates = list(train_by_class.get(label, []))
+            if not train_candidates:
+                continue
+            chosen = train_candidates[0]
+
+        original_img = load_record_image(chosen)
+        cleaned_img = _clean_for_training(original_img, max_dim=512)
+        input_224 = cleaned_img.resize((224, 224), Image.Resampling.BILINEAR)
+        if grayscale:
+            input_224 = input_224.convert("L").convert("RGB")
+
+        tilted = input_224.rotate(
+            angle, resample=Image.Resampling.BILINEAR, fillcolor=(245, 245, 245)
+        )
+        zoom_dim = max(224, round(224 * zoom_factor))
+        zoomed_full = input_224.resize((zoom_dim, zoom_dim), Image.Resampling.BILINEAR)
+        left = (zoom_dim - 224) // 2
+        top = (zoom_dim - 224) // 2
+        zoomed = zoomed_full.crop((left, top, left + 224, top + 224))
+
+        samples.append(
+            {
+                "sample_id": chosen.sample_id,
+                "label": label,
+                "display_name": display_name(label),
+                "original_thumb": encode_thumbnail(original_img),
+                "cleaned_thumb": encode_thumbnail(cleaned_img),
+                "input_224_thumb": encode_thumbnail(input_224),
+                "augmented_thumbs": [
+                    {
+                        "name": "Tilted",
+                        "caption": f"Tilted {round(angle)} deg so angled pages still match.",
+                        "thumbnail": encode_thumbnail(tilted),
+                    },
+                    {
+                        "name": "Zoomed",
+                        "caption": "Zoomed in slightly to handle camera distance changes.",
+                        "thumbnail": encode_thumbnail(zoomed),
+                    },
+                ],
+            }
+        )
+    return samples
+
+
 def _build_dataset_summary(
     records_by_split: dict[str, list[DatasetRecord]],
     classes: list[str],
@@ -677,6 +751,18 @@ def _build_dataset_summary(
         if include_examples
         else []
     )
+    how_it_works = (
+        _build_how_it_works_samples(
+            records_by_split,
+            classes,
+            rotation=rotation,
+            scale_jitter=scale_jitter,
+            grayscale=grayscale,
+            seed=seed,
+        )
+        if include_examples
+        else []
+    )
     return {
         "classes": list(classes),
         "total_images": total_images,
@@ -686,6 +772,7 @@ def _build_dataset_summary(
         "balance_note": balance_note,
         "preprocessing_steps": list(PREPROCESSING_STEPS),
         "augmentation_examples": examples,
+        "how_it_works_samples": how_it_works,
     }
 
 
@@ -1068,15 +1155,19 @@ def build_evaluation_payload(
     accuracy = float(total_correct / max(total_samples, 1))
     macro_f1 = float(sum(f1_values) / max(len(f1_values), 1))
 
-    coverage_vs_accuracy: list[dict[str, float]] = []
+    coverage_vs_accuracy: list[dict[str, float | int | None]] = []
+    total_count = len(confidences)
     for threshold in (0.5, 0.6, 0.7, 0.8, 0.9):
         accepted_indices = [idx for idx, conf in enumerate(confidences) if float(conf) >= threshold]
-        if not accepted_indices:
+        accepted_count = len(accepted_indices)
+        if accepted_count == 0:
             coverage_vs_accuracy.append(
                 {
                     "threshold": threshold,
+                    "accepted_count": 0,
+                    "total_count": total_count,
                     "accepted_fraction": 0.0,
-                    "accepted_accuracy": 0.0,
+                    "accepted_accuracy": None,
                 }
             )
             continue
@@ -1086,11 +1177,14 @@ def build_evaluation_payload(
         coverage_vs_accuracy.append(
             {
                 "threshold": threshold,
-                "accepted_fraction": round(len(accepted_indices) / max(len(confidences), 1), 4),
-                "accepted_accuracy": round(accepted_correct / len(accepted_indices), 4),
+                "accepted_count": accepted_count,
+                "total_count": total_count,
+                "accepted_fraction": round(accepted_count / max(total_count, 1), 4),
+                "accepted_accuracy": round(accepted_correct / accepted_count, 4),
             }
         )
 
+    total_misclassified = sum(1 for t_idx, p_idx in zip(targets, predictions) if t_idx != p_idx)
     misclassified: list[dict[str, object]] = []
     if val_records is not None:
         for idx, (t_idx, p_idx) in enumerate(zip(targets, predictions)):
@@ -1127,6 +1221,7 @@ def build_evaluation_payload(
         "confusion_matrix": matrix,
         "per_class": per_class,
         "coverage_vs_accuracy": coverage_vs_accuracy,
+        "total_misclassified": total_misclassified,
         "misclassified_samples": misclassified,
     }
 
@@ -1272,6 +1367,8 @@ def build_initial_run_document(
             "grayscale": bool(config.grayscale),
             "seed": int(config.seed),
             "pretrained": bool(pretrained),
+            "early_stopping": bool(getattr(config, "early_stopping", True)),
+            "early_stopping_patience": int(getattr(config, "early_stopping_patience", 6)),
             "augmentation": {
                 "image_size": config.augmentation.image_size,
                 "rotation": config.augmentation.rotation,
@@ -1298,6 +1395,8 @@ def build_initial_run_document(
         "tracked_samples": tracked_samples,
         "epochs": [],
         "best_epoch": None,
+        "early_stopped": False,
+        "stopped_epoch": None,
         "best_evaluation": None,
         "test_evaluation": None,
         "latest_evaluation": None,

@@ -151,14 +151,21 @@ def _build_test_evaluation_payload(
             }
         )
 
-    cov_rows: list[dict[str, float]] = [
-        {
-            "threshold": float(row["threshold"]),
-            "accepted_fraction": round(float(row["accepted_fraction"]), 4),
-            "accepted_accuracy": round(float(row["accepted_accuracy"]), 4),
-        }
-        for row in metrics.get("coverage_vs_accuracy", [])  # type: ignore[union-attr]
-    ]
+    cov_rows: list[dict[str, float | int | None]] = []
+    for row in metrics.get("coverage_vs_accuracy", []):  # type: ignore[union-attr]
+        raw_acc = row.get("accepted_accuracy")
+        cov_rows.append(
+            {
+                "threshold": float(row["threshold"]),
+                "accepted_count": int(row.get("accepted_count", 0)),
+                "total_count": int(row.get("total_count", sample_count)),
+                "accepted_fraction": round(float(row["accepted_fraction"]), 4),
+                "accepted_accuracy": round(float(raw_acc), 4) if raw_acc is not None else None,
+            }
+        )
+    total_misclassified = sum(
+        matrix[i][j] for i in range(n) for j in range(n) if i != j
+    )
     return {
         "epoch": epoch,
         "sample_count": sample_count,
@@ -169,6 +176,7 @@ def _build_test_evaluation_payload(
         "confusion_matrix": matrix,
         "per_class": per_class,
         "coverage_vs_accuracy": cov_rows,
+        "total_misclassified": total_misclassified,
         "misclassified_samples": [],
     }
 
@@ -315,6 +323,13 @@ def train(
     eval_classes = _canonical_eval_classes(list(bundle.classes))
     fine_tune_epochs = max(0, resolved_config.epochs - resolved_config.warmup_epochs)
     freeze_bn = effective_pretrained and resolved_config.batch_size <= 16
+    early_stopping = bool(getattr(resolved_config, "early_stopping", True))
+    es_patience = max(1, int(getattr(resolved_config, "early_stopping_patience", 6)))
+    es_min_delta = 0.01
+    es_best_loss = float("inf")
+    es_wait = 0
+    run_doc.setdefault("early_stopped", False)
+    run_doc.setdefault("stopped_epoch", None)
 
     def persist(event_name: str) -> None:
         run_doc["duration_seconds"] = round(time.monotonic() - started_mono, 3)
@@ -390,7 +405,12 @@ def train(
 
             val_acc = float(metrics["accuracy"])
             val_loss = float(metrics["val_loss"])
-            is_best = val_acc > best_acc or (val_acc == best_acc and val_loss < best_loss)
+            # Unified C6 Option 1: lowest val_loss primary, highest val_accuracy tie-break.
+            is_best = (
+                best_epoch is None
+                or val_loss < best_loss - 1e-4
+                or (abs(val_loss - best_loss) <= 1e-4 and val_acc > best_acc)
+            )
             if is_best:
                 best_acc = val_acc
                 best_loss = val_loss
@@ -405,6 +425,12 @@ def train(
                     resolved_config,
                 )
                 checkpoint_saved = True
+
+            if val_loss < es_best_loss - es_min_delta:
+                es_best_loss = val_loss
+                es_wait = 0
+            elif epoch_num > resolved_config.warmup_epochs:
+                es_wait += 1
 
             targets = [int(item["true_index"]) for item in sample_details]
             preds = [int(item["predicted_index"]) for item in sample_details]
@@ -468,6 +494,15 @@ def train(
             run_doc["phase"] = phase
             run_doc["phase_explanation"] = PHASE_EXPLANATIONS[phase]
             run_doc["model_ready"] = False
+            if (
+                early_stopping
+                and epoch_num > resolved_config.warmup_epochs
+                and es_wait >= es_patience
+            ):
+                run_doc["early_stopped"] = True
+                run_doc["stopped_epoch"] = epoch_num
+                persist("epoch")
+                break
             persist("epoch")
 
         if (

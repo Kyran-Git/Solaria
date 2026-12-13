@@ -57,6 +57,8 @@ ALLOWED_START_KEYS: frozenset[str] = frozenset(
         "seed",
         "grayscale",
         "pretrained",
+        "early_stopping",
+        "early_stopping_patience",
         "step_delay_ms",
     }
 )
@@ -88,8 +90,8 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
         raise ServiceError(400, "INPUT_INVALID", "Mode must be 'demo' or 'real'.")
 
     epochs = payload.get("epochs", 10)
-    if type(epochs) is not int or not 1 <= epochs <= 30:
-        raise ServiceError(400, "INPUT_INVALID", "Epochs must be an integer between 1 and 30.")
+    if type(epochs) is not int or not 1 <= epochs <= 100:
+        raise ServiceError(400, "INPUT_INVALID", "Epochs must be an integer between 1 and 100.")
 
     warmup_epochs = payload.get("warmup_epochs", min(2, epochs))
     if type(warmup_epochs) is not int or not 0 <= warmup_epochs <= epochs:
@@ -151,6 +153,18 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
     if type(pretrained) is not bool:
         raise ServiceError(400, "INPUT_INVALID", "Pretrained must be a boolean.")
 
+    early_stopping = payload.get("early_stopping", True)
+    if type(early_stopping) is not bool:
+        raise ServiceError(400, "INPUT_INVALID", "Early stopping must be a boolean.")
+
+    early_stopping_patience = payload.get("early_stopping_patience", 6)
+    if type(early_stopping_patience) is not int or not 1 <= early_stopping_patience <= 50:
+        raise ServiceError(
+            400,
+            "INPUT_INVALID",
+            "Early stopping patience must be an integer between 1 and 50.",
+        )
+
     step_delay_ms = payload.get("step_delay_ms", 650)
     if type(step_delay_ms) is not int or not 0 <= step_delay_ms <= 2000:
         raise ServiceError(
@@ -168,6 +182,8 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
         "seed": seed,
         "grayscale": grayscale,
         "pretrained": pretrained,
+        "early_stopping": early_stopping,
+        "early_stopping_patience": early_stopping_patience,
         "step_delay_ms": step_delay_ms,
     }
 
@@ -299,6 +315,8 @@ class TrainingManager:
                 "seed": 42,
                 "grayscale": False,
                 "pretrained": True,
+                "early_stopping": True,
+                "early_stopping_patience": 6,
                 "step_delay_ms": 650,
             },
         }
@@ -403,6 +421,8 @@ class TrainingManager:
             seed=seed,
             grayscale=grayscale,
             pretrained=effective_pretrained,
+            early_stopping=bool(params["early_stopping"]),
+            early_stopping_patience=int(params["early_stopping_patience"]),  # type: ignore[arg-type]
             augmentation=AugmentationConfig(),
         )
 
@@ -567,6 +587,8 @@ class TrainingManager:
                     seed=config.seed,
                     grayscale=config.grayscale,
                     pretrained=config.pretrained,
+                    early_stopping=config.early_stopping,
+                    early_stopping_patience=config.early_stopping_patience,
                     augmentation=config.augmentation,
                 )
                 try:

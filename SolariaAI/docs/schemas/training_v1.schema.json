@@ -9,6 +9,7 @@
     {"$ref": "#/$defs/trainingRunDetail"},
     {"$ref": "#/$defs/trainingStartResponse"},
     {"$ref": "#/$defs/trainingCancelResponse"},
+    {"$ref": "#/$defs/trainingExportResponse"},
     {"$ref": "#/$defs/trainingRun"}
   ],
   "$defs": {
@@ -189,6 +190,46 @@
               }
             }
           }
+        },
+        "how_it_works_samples": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "sample_id",
+              "label",
+              "display_name",
+              "original_thumb",
+              "cleaned_thumb",
+              "input_224_thumb",
+              "augmented_thumbs"
+            ],
+            "properties": {
+              "sample_id": {"type": "string", "minLength": 1, "maxLength": 64},
+              "label": {"type": "string", "minLength": 1},
+              "display_name": {"type": "string", "minLength": 1},
+              "original_thumb": {"$ref": "#/$defs/thumbnail"},
+              "cleaned_thumb": {"$ref": "#/$defs/thumbnail"},
+              "input_224_thumb": {"$ref": "#/$defs/thumbnail"},
+              "augmented_thumbs": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 3,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "caption", "thumbnail"],
+                  "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "caption": {"type": "string", "minLength": 1},
+                    "thumbnail": {"$ref": "#/$defs/thumbnail"}
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -217,6 +258,20 @@
           "minItems": 1,
           "items": {"$ref": "#/$defs/backbone"}
         },
+        "cached_backbones": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mobilenet_v3_small": {"type": "boolean"},
+            "mobilenet_v3_large": {"type": "boolean"},
+            "resnet18": {"type": "boolean"},
+            "efficientnet_b0": {"type": "boolean"}
+          }
+        },
+        "cache_warnings": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
         "defaults": {
           "type": "object",
           "additionalProperties": false,
@@ -236,14 +291,16 @@
           "properties": {
             "mode": {"enum": ["demo", "real"]},
             "backbone": {"$ref": "#/$defs/backbone"},
-            "epochs": {"type": "integer", "minimum": 1, "maximum": 30},
-            "warmup_epochs": {"type": "integer", "minimum": 0, "maximum": 30},
+            "epochs": {"type": "integer", "minimum": 1, "maximum": 100},
+            "warmup_epochs": {"type": "integer", "minimum": 0, "maximum": 100},
             "batch_size": {"type": "integer", "minimum": 2, "maximum": 64},
             "learning_rate": {"type": "number", "exclusiveMinimum": 0},
             "fine_tune_learning_rate": {"type": "number", "exclusiveMinimum": 0},
             "seed": {"type": "integer", "minimum": 0},
             "grayscale": {"type": "boolean"},
             "pretrained": {"type": "boolean"},
+            "early_stopping": {"type": "boolean"},
+            "early_stopping_patience": {"type": "integer", "minimum": 1, "maximum": 50},
             "step_delay_ms": {"type": "integer", "minimum": 0, "maximum": 2000}
           }
         }
@@ -278,6 +335,7 @@
         "total_epochs": {"type": "integer", "minimum": 0, "maximum": 1000},
         "best_val_accuracy": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
         "best_val_macro_f1": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+        "test_accuracy": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
         "created_at": {"type": "string", "format": "date-time"},
         "duration_seconds": {"type": "number", "minimum": 0},
         "model_ready": {"type": "boolean"}
@@ -400,6 +458,7 @@
       ],
       "properties": {
         "epoch": {"type": "integer", "minimum": 1, "maximum": 1000},
+        "sample_count": {"type": "integer", "minimum": 0},
         "accuracy": {"$ref": "#/$defs/probability"},
         "macro_f1": {"$ref": "#/$defs/probability"},
         "val_loss": {"type": "number", "minimum": 0},
@@ -455,11 +514,14 @@
             "required": ["threshold", "accepted_fraction", "accepted_accuracy"],
             "properties": {
               "threshold": {"$ref": "#/$defs/probability"},
+              "accepted_count": {"type": "integer", "minimum": 0},
+              "total_count": {"type": "integer", "minimum": 0},
               "accepted_fraction": {"$ref": "#/$defs/probability"},
-              "accepted_accuracy": {"$ref": "#/$defs/probability"}
+              "accepted_accuracy": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]}
             }
           }
         },
+        "total_misclassified": {"type": "integer", "minimum": 0},
         "misclassified_samples": {
           "type": "array",
           "maxItems": 12,
@@ -531,6 +593,8 @@
             "grayscale": {"type": "boolean"},
             "seed": {"type": "integer"},
             "pretrained": {"type": "boolean"},
+            "early_stopping": {"type": "boolean"},
+            "early_stopping_patience": {"type": "integer", "minimum": 1, "maximum": 50},
             "augmentation": {"type": "object"}
           }
         },
@@ -559,6 +623,14 @@
           "items": {"$ref": "#/$defs/epochRecord"}
         },
         "best_epoch": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+        "early_stopped": {"type": "boolean"},
+        "stopped_epoch": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+        "best_evaluation": {
+          "anyOf": [{"type": "null"}, {"$ref": "#/$defs/latestEvaluation"}]
+        },
+        "test_evaluation": {
+          "anyOf": [{"type": "null"}, {"$ref": "#/$defs/latestEvaluation"}]
+        },
         "latest_evaluation": {
           "anyOf": [{"type": "null"}, {"$ref": "#/$defs/latestEvaluation"}]
         }
@@ -590,6 +662,64 @@
       "properties": {
         "api_version": {"const": "api_v1"},
         "status": {"$ref": "#/$defs/trainingStatus"}
+      }
+    },
+    "readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mock",
+        "run_id",
+        "train_images",
+        "test_correct",
+        "test_count",
+        "test_accuracy",
+        "ci_low",
+        "ci_high",
+        "min_unseen_for_ready",
+        "tier",
+        "label",
+        "ready",
+        "teacher_guidance"
+      ],
+      "properties": {
+        "mock": {"type": "boolean"},
+        "run_id": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/runId"}]},
+        "train_images": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 0}]},
+        "test_correct": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 0}]},
+        "test_count": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+        "test_accuracy": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+        "ci_low": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+        "ci_high": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+        "min_unseen_for_ready": {"const": 50},
+        "tier": {"enum": ["not_ready", "experimental", "ready"]},
+        "label": {"enum": ["Not ready", "Experimental", "Ready"]},
+        "ready": {"type": "boolean"},
+        "teacher_guidance": {"type": "string", "minLength": 1}
+      }
+    },
+    "trainingExportResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "api_version",
+        "run_id",
+        "onnx_filename",
+        "parity_max_abs_error",
+        "metadata",
+        "restart_required",
+        "readiness",
+        "active_lesson_warning"
+      ],
+      "properties": {
+        "api_version": {"const": "api_v1"},
+        "run_id": {"$ref": "#/$defs/runId"},
+        "onnx_filename": {"type": "string", "minLength": 1},
+        "parity_max_abs_error": {"type": "number", "minimum": 0},
+        "metadata": {"type": "object"},
+        "restart_required": {"const": true},
+        "readiness": {"$ref": "#/$defs/readiness"},
+        "active_lesson_warning": {"anyOf": [{"type": "null"}, {"type": "string", "minLength": 1}]}
       }
     }
   }

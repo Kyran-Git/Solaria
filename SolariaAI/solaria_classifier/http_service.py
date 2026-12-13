@@ -130,6 +130,7 @@ class ScanRuntime:
 
     def health(self) -> dict:
         with self.lock:
+            threshold = self.threshold
             queue = {
                 "pending": self.pending,
                 "in_flight": self.active,
@@ -146,8 +147,8 @@ class ScanRuntime:
             "model_loaded": not self.classifier.mock,
             "mock": self.classifier.mock,
             "classes": list(self.classifier.classes),
-            "threshold": self.threshold,
-            "thresholds": {"confidence": self.threshold, "quality": asdict(QualityConfig())},
+            "threshold": threshold,
+            "thresholds": {"confidence": threshold, "quality": asdict(QualityConfig())},
             "camera_available": False,
             "queue": queue,
             "readiness": self._readiness(),
@@ -156,6 +157,29 @@ class ScanRuntime:
         if isinstance(metadata, dict) and isinstance(metadata.get("run_id"), str):
             payload["run_id"] = metadata["run_id"]
         return payload
+
+    def set_threshold(self, value: object) -> dict:
+        if self.classifier.mock:
+            raise ServiceError(
+                409,
+                "INPUT_INVALID",
+                "Confidence threshold cannot be changed in Demo mode.",
+            )
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or not 0.30 <= float(value) <= 0.90
+        ):
+            raise ServiceError(
+                400,
+                "INPUT_INVALID",
+                "Threshold must be a finite number between 0.30 and 0.90.",
+            )
+        new_threshold = round(float(value), 4)
+        with self.lock:
+            self.threshold = new_threshold
+        return self.health()
 
     def has_recent_reviews(
         self, window_seconds: float = LESSON_LOCK_WINDOW_SECONDS, *, non_mock_only: bool = False
@@ -208,9 +232,10 @@ class ScanRuntime:
         with self.lock:
             self.pending -= 1
             self.active += 1
+            threshold = self.threshold
         try:
             return process_scan(
-                self.classifier, body, request_id, self.threshold, scenario, label, deadline,
+                self.classifier, body, request_id, threshold, scenario, label, deadline,
                 max_image_pixels=self.max_image_pixels,
             )
         finally:
@@ -351,6 +376,13 @@ class ScanHandler(BaseHTTPRequestHandler):
             raise ServiceError(401, "UNAUTHORIZED", "A valid startup bearer token is required.")
         if self.command == "GET" and self.path == "/v1/health":
             return runtime.health()
+        if self.command == "POST" and self.path == "/v1/settings/threshold":
+            payload = self._json_body()
+            if not isinstance(payload, dict) or set(payload) != {"threshold"}:
+                raise ServiceError(
+                    400, "INPUT_INVALID", "Supply a JSON object with only 'threshold'."
+                )
+            return runtime.set_threshold(payload["threshold"])
         if self.command == "GET" and self.path == "/v1/diagnostics":
             return runtime.diagnostics()
         if self.command == "GET" and self.path == "/v1/training/status":

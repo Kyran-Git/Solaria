@@ -35,6 +35,8 @@ class TrainConfig:
     seed: int = 42
     grayscale: bool = False
     pretrained: bool = True
+    early_stopping: bool = True
+    early_stopping_patience: int = 6
     augmentation: AugmentationConfig = field(default_factory=AugmentationConfig)
 
     def save_resolved(self, path: Path, classes: list[str]) -> None:
