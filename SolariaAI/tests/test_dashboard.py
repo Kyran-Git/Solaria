@@ -100,11 +100,20 @@ def test_dashboard_contains_help_controls_and_local_assets():
             "override-label",
             "history",
             "tab-scans",
+            "tab-setup",
+            "tab-readiness",
             "tab-training",
+            "tab-how",
             "workspace-scans",
+            "workspace-setup",
+            "workspace-readiness",
             "workspace-training",
-            "header-training-badge",
-            "training-tab-badge",
+            "inline-connect-card",
+            "chime-toggle",
+            "rehearsal-panel",
+            "threshold-slider",
+            "epoch-presets",
+            "how-body-select",
             "view-classroom",
             "view-developer",
             "panel-classroom",
@@ -139,6 +148,7 @@ def test_dashboard_contains_help_controls_and_local_assets():
         } <= set(parser.ids)
         assert "hidden" not in parser.attrs_by_id["review-panel"]
         assert "hidden" not in parser.attrs_by_id["workspace-scans"]
+        assert "hidden" in parser.attrs_by_id["workspace-setup"]
         assert "hidden" in parser.attrs_by_id["workspace-training"]
         assert not {"image-file", "classify", "sample", "scenario"} & set(parser.ids)
         assert b'type="file"' not in body
@@ -207,6 +217,7 @@ def test_teacher_script_matches_markup_and_never_submits_images():
 
 def test_dashboard_assets_are_strictly_offline():
     web = Path(__file__).parents[1] / "solaria_classifier" / "web"
+    assert not (web / "tokens.css").read_text(encoding="utf-8").__contains__("Atkinson Hyperlegible")
     tokens = (web / "tokens.css").read_text(encoding="utf-8")
     for token in (
         "--solaria-panel-bg",
@@ -346,6 +357,19 @@ class FakeElement {
     this.checked = false;
     this.value = "";
     this.className = "";
+    this.classList = {
+      add: (...cls) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        for (const c of cls) set.add(c);
+        this.className = [...set].join(" ");
+      },
+      remove: (...cls) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        for (const c of cls) set.delete(c);
+        this.className = [...set].join(" ");
+      },
+      contains: (c) => this.className.split(/\s+/).includes(c),
+    };
     this._text = "";
     this.parentElement = null;
     this.namespaceURI = "http://www.w3.org/2000/svg";
@@ -411,8 +435,21 @@ class FakeElement {
   focus() {
     doc.activeElement = this;
   }
-  querySelectorAll() {
-    return [];
+  scrollIntoView() {}
+  dispatchEvent(ev) {
+    return this.dispatch(ev.type || "submit", ev);
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => {
+      for (const c of n.children || []) {
+        if (sel === "button" && c.tagName === "BUTTON") out.push(c);
+        else if (sel === "[data-waiting-since]" && c.getAttribute && c.getAttribute("data-waiting-since")) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
   }
   getContext() {
     return {
@@ -420,6 +457,8 @@ class FakeElement {
       fillRect() {},
       fillText() {},
       beginPath() {},
+      closePath() {},
+      rect() {},
       moveTo() {},
       lineTo() {},
       stroke() {},
@@ -438,22 +477,26 @@ for (const id of ids) {
   if (id === "override-label" || id === "decision" || id.endsWith("-select") || id === "train-mode" || id === "train-backbone") tag = "select";
   else if (id === "token" || id === "override-note" || (id.startsWith("train-") && (id.includes("epochs") || id.includes("warmup") || id.includes("batch") || id.includes("seed") || id === "train-pretrained")) || id === "epoch-scrubber" || id === "scrubber-follow") tag = "input";
   else if (id.endsWith("-form")) tag = "form";
-  else if (id.startsWith("btn-") || id.endsWith("-btn") || id === "connect" || id === "disconnect" || id === "refresh" || id === "connection-badge" || id === "connection-close" || id === "expand-all" || id === "collapse-all" || id === "clear-selection" || id === "save-override" || id === "train-refresh" || id === "scrubber-play" || id.startsWith("tab-") || id.startsWith("view-")) tag = "button";
+  else if (id.startsWith("btn-") || id.endsWith("-btn") || id.startsWith("preset-epochs-") || id === "chime-toggle" || id === "connect" || id === "disconnect" || id === "refresh" || id === "connection-badge" || id === "connection-close" || id === "expand-all" || id === "collapse-all" || id === "clear-selection" || id === "save-override" || id === "train-refresh" || id === "scrubber-play" || id.startsWith("tab-") || id.startsWith("view-")) tag = "button";
   byId.set(id, new FakeElement(tag, id));
 }
 byId.get("decision").value = "approve";
 byId.get("train-mode").value = "demo";
-byId.get("train-epochs").value = "10";
+byId.get("train-epochs").value = "20";
 byId.get("train-warmup").value = "2";
 byId.get("train-batch-size").value = "8";
 byId.get("train-seed").value = "42";
 byId.get("train-backbone").value = "mobilenet_v3_small";
+byId.get("train-early-stopping").checked = true;
+byId.get("train-early-patience").value = "6";
 byId.get("train-pretrained").checked = true;
 byId.get("scrubber-follow").checked = true;
+byId.get("threshold-slider").value = "60";
 
 const docListeners = new Map();
 const doc = {
   hidden: false,
+  title: "Solaria · Teacher console",
   activeElement: null,
   documentElement: new FakeElement("html"),
   getElementById: (id) => byId.get(id) || null,
@@ -465,9 +508,19 @@ const doc = {
     if (!docListeners.has(type)) docListeners.set(type, []);
     docListeners.get(type).push(fn);
   },
-  async dispatch(type) {
+  async dispatch(type, extra = {}) {
+    const ev = {
+      type,
+      key: extra.key || "",
+      target: extra.target || doc.documentElement,
+      ctrlKey: Boolean(extra.ctrlKey),
+      metaKey: Boolean(extra.metaKey),
+      altKey: Boolean(extra.altKey),
+      preventDefault() {},
+      ...extra,
+    };
     for (const fn of docListeners.get(type) || []) {
-      await fn({ type, key: "", preventDefault() {} });
+      await fn(ev);
     }
   },
 };
@@ -480,6 +533,7 @@ const routes = new Map();
 let rafQueue = [];
 
 const win = {
+  innerWidth: 1920,
   location: { host: "127.0.0.1:8000", origin: "http://127.0.0.1:8000" },
   matchMedia: () => ({ matches: false }),
   getComputedStyle: () => ({ getPropertyValue: () => "" }),
@@ -495,6 +549,7 @@ const ctx = {
   getComputedStyle: win.getComputedStyle,
   requestAnimationFrame: win.requestAnimationFrame,
   Node: FakeElement,
+  Event: class { constructor(type, opts = {}) { this.type = type; this.cancelable = Boolean(opts.cancelable); } },
   AbortController: class { abort() {} },
   Map, Set, Array, Object, Number, String, Boolean, Math, Date, JSON, Promise, Error,
   parseInt, encodeURIComponent,
@@ -659,7 +714,7 @@ function collectButtons(node, out = []) {
 }
 const feedButtons = collectButtons(byId.get("review-feed"));
 
-const unknownRow = feedButtons.find((b) => b.className.includes("scan-row") && b.textContent.includes("low_confidence"));
+const unknownRow = feedButtons.find((b) => b.className.includes("scan-row") && b.getAttribute("data-reason-code") === "low_confidence");
 await unknownRow.dispatch("click");
 const unknownInitial = {
   decision: byId.get("decision").value,
@@ -688,7 +743,7 @@ await flushMicrotasks();
 await flushMicrotasks();
 
 const feedAfter = collectButtons(byId.get("review-feed"));
-const rejectedRow = feedAfter.find((b) => b.className.includes("scan-row") && b.textContent.includes("rejected") && b.textContent.includes("rev 1"));
+const rejectedRow = feedAfter.find((b) => b.className.includes("scan-row") && b.textContent.includes("Ask to redraw"));
 const rejectedRowText = rejectedRow ? rejectedRow.textContent : "";
 await rejectedRow.dispatch("click");
 const rejectedDetail = {
@@ -706,11 +761,346 @@ return { optionList, unknownInitial, afterPick, onReject, capturedOverrideBody, 
     assert result["onReject"] == {"wrapHidden": True, "labelDisabled": True, "labelRequired": False, "saveDisabled": False}
     assert result["capturedOverrideBody"]["label"] == "earth"
     assert result["capturedOverrideBody"]["accepted"] is False
-    assert "earth" not in result["rejectedRowText"]
-    assert "earth" not in result["rejectedDetail"]["finalResult"]
-    assert "earth" not in result["rejectedDetail"]["history"]
+    assert "earth" not in result["rejectedRowText"].lower()
+    assert "earth" not in result["rejectedDetail"]["finalResult"].lower()
+    assert "earth" not in result["rejectedDetail"]["history"].lower()
     assert result["rejectedDetail"]["decision"] == "reject"
     assert result["rejectedDetail"]["wrapHidden"] is True
+
+
+def test_t17_t25_t30_t16_lesson_console_behaviors():
+    result = _run_web_js_harness(r"""
+let thresholdUpdates = [];
+const healthState = {
+  api_version: "api_v1",
+  status: "ok",
+  model: "runs/classroom/model.onnx",
+  mock: false,
+  classes: ["earth", "moon", "saturn"],
+  threshold: 0.6,
+  queue: { in_flight: 0, pending: 0 },
+  readiness: {
+    tier: "experimental",
+    label: "Experimental",
+    ready: false,
+    test_correct: 12,
+    test_count: 20,
+    test_accuracy: 0.6,
+    ci_low: 0.39,
+    ci_high: 0.78,
+    min_unseen_for_ready: 50,
+    run_id: "20261213T120000Z_abc",
+    train_images: 70,
+    teacher_guidance: "Expect to correct many scans.",
+  },
+};
+const reviewsState = {
+  reviews: [
+    {
+      scan_id: "a".repeat(32),
+      student_id: "stu-1",
+      received_at: new Date(Date.now() - 65000).toISOString(),
+      prediction: {
+        request_id: "req-1",
+        label: "unknown",
+        confidence: 0.55,
+        mock: false,
+        reason_code: "CONF_BELOW_THRESHOLD",
+        quality: { status: "pass", hint: "Clear drawing" },
+        top3: [{ label: "moon", confidence: 0.55 }, { label: "mercury", confidence: 0.4 }],
+      },
+      revision: 0,
+      final_label: "unknown",
+      accepted: false,
+      decider: "ai",
+      overrides: [],
+      application: null,
+    },
+    {
+      scan_id: "b".repeat(32),
+      student_id: "stu-2",
+      received_at: new Date().toISOString(),
+      prediction: {
+        request_id: "req-2",
+        label: "saturn",
+        confidence: 0.85,
+        mock: false,
+        reason_code: null,
+        quality: { status: "pass", hint: "Clear drawing" },
+        top3: [{ label: "saturn", confidence: 0.85 }],
+      },
+      revision: 0,
+      final_label: "saturn",
+      accepted: true,
+      decider: "ai",
+      overrides: [],
+      application: null,
+    },
+  ],
+  retention: { capacity: 200, ttl_seconds: 7200 },
+};
+routes.set("GET /v1/health", () => healthState);
+routes.set("GET /v1/reviews", () => reviewsState);
+routes.set("GET /v1/training/dataset", () => ({ available: true, torch_available: false, defaults: { epochs: 20, batch_size: 8 } }));
+routes.set("GET /v1/training/runs", () => ({ runs: [] }));
+routes.set("GET /v1/training/status", () => ({ state: "idle" }));
+routes.set("POST /v1/settings/threshold", (opts) => {
+  const body = JSON.parse(opts.body);
+  thresholdUpdates.push(body);
+  healthState.threshold = body.threshold;
+  return healthState;
+});
+
+const beforeConnectInlineVisible = !byId.get("inline-connect-card").hidden;
+byId.get("token").value = "valid-token-123";
+await byId.get("connect-form").dispatch("submit");
+await flushMicrotasks();
+
+const afterConnect = {
+  inlineHidden: byId.get("inline-connect-card").hidden,
+  title: doc.title,
+  waitingBadge: byId.get("waiting-count-badge").textContent,
+  tierPill: byId.get("readiness-tier-pill").textContent,
+  testScore: byId.get("readiness-test-score").textContent,
+  chimePressed: byId.get("chime-toggle").getAttribute("aria-pressed"),
+};
+
+// T30 chime toggle + N/A/R shortcuts + look-alike cue
+await byId.get("chime-toggle").dispatch("click");
+const chimeAfterClick = byId.get("chime-toggle").getAttribute("aria-pressed");
+await doc.dispatch("keydown", { key: "n", target: doc.documentElement });
+const shortcutSelectedStudent = byId.get("review-student").textContent;
+await doc.dispatch("keydown", { key: "a", target: doc.documentElement });
+const shortcutApproveWarn = byId.get("notice").textContent;
+await doc.dispatch("keydown", { key: "r", target: doc.documentElement });
+const shortcutRejectDecision = byId.get("decision").value;
+await byId.get("tab-setup").dispatch("click");
+await byId.get("tab-readiness").dispatch("click");
+
+// T25 threshold slider -> 75% -> Apply
+byId.get("threshold-slider").value = "75";
+await byId.get("threshold-slider").dispatch("input");
+const previewAt75 = byId.get("threshold-preview").textContent;
+const valuetextAt75 = byId.get("threshold-slider").getAttribute("aria-valuetext");
+await byId.get("threshold-apply-btn").dispatch("click");
+await flushMicrotasks();
+await flushMicrotasks();
+
+// T16 rehearsal isolated from /v1/classify
+await byId.get("tab-scans").dispatch("click");
+byId.get("rehearsal-select").value = "blurry_photo";
+await byId.get("rehearsal-run-btn").dispatch("click");
+const rehearsalBlurry = {
+  bannerHidden: byId.get("rehearsal-active-banner").hidden,
+  saveDisabled: byId.get("save-override").disabled,
+};
+byId.get("rehearsal-select").value = "uncertain_lookalike";
+await byId.get("rehearsal-run-btn").dispatch("click");
+const lookalikeText = byId.get("lookalike-cue").textContent;
+byId.get("override-label").value = "moon";
+await byId.get("override-label").dispatch("change");
+const fetchCountBeforeRehearsalSave = fetchLog.length;
+await byId.get("override-form").dispatch("submit");
+const fetchCountAfterRehearsalSave = fetchLog.length;
+const classifyCalls = fetchLog.filter((f) => f.url.includes("/v1/classify")).length;
+
+return {
+  beforeConnectInlineVisible,
+  afterConnect,
+  chimeAfterClick,
+  shortcutSelectedStudent,
+  shortcutApproveWarn,
+  shortcutRejectDecision,
+  previewAt75,
+  valuetextAt75,
+  thresholdUpdates,
+  rehearsalBlurry,
+  lookalikeText,
+  fetchCountBeforeRehearsalSave,
+  fetchCountAfterRehearsalSave,
+  classifyCalls,
+};
+""")
+    assert result["beforeConnectInlineVisible"] is True
+    assert result["afterConnect"]["inlineHidden"] is True
+    assert result["afterConnect"]["title"].startswith("(1) Solaria")
+    assert result["afterConnect"]["waitingBadge"] == "1 waiting"
+    assert result["afterConnect"]["tierPill"] == "Experimental"
+    assert "12 of 20" in result["afterConnect"]["testScore"]
+    assert result["afterConnect"]["chimePressed"] == "false"
+    assert result["chimeAfterClick"] == "true"
+    assert "Player 1" in result["shortcutSelectedStudent"]
+    assert "Choose a Solar System body" in result["shortcutApproveWarn"]
+    assert result["shortcutRejectDecision"] == "reject"
+    assert "At 75%, 1 of your last 2 real scans" in result["previewAt75"]
+    assert result["valuetextAt75"] == "75 percent review cutoff"
+    assert result["thresholdUpdates"] == [{"threshold": 0.75}]
+    assert result["rehearsalBlurry"]["bannerHidden"] is False
+    assert result["rehearsalBlurry"]["saveDisabled"] is True
+    assert "Look-alike tip:" in result["lookalikeText"]
+    assert result["fetchCountAfterRehearsalSave"] == result["fetchCountBeforeRehearsalSave"]
+    assert result["classifyCalls"] == 0
+
+
+def test_t8_t9_t26_training_ui_honesty_and_presets():
+    result = _run_web_js_harness(r"""
+const sampleThumb = { content_type: "image/png", base64: "iVBORw0KGgo=" };
+const sampleRun = {
+  run_id: "20261213T120000Z_real1",
+  mode: "real",
+  state: "completed",
+  phase: "completed",
+  model_ready: false,
+  early_stopped: true,
+  stopped_epoch: 35,
+  config: { epochs: 50, warmup_epochs: 2, batch_size: 8, backbone: "mobilenet_v3_small", seed: 42, pretrained: true, early_stopping: true, early_stopping_patience: 6 },
+  dataset_summary: {
+    total_images: 100,
+    balance_status: "balanced",
+    splits: { train: 70, val: 20, test: 10 },
+    per_class: [
+      { label: "earth", display_name: "Earth", train: 7, val: 2, test: 1, total: 10 },
+      { label: "sun", display_name: "The Sun", train: 7, val: 2, test: 1, total: 10 },
+    ],
+    how_it_works_samples: [
+      {
+        sample_id: "s-earth",
+        label: "earth",
+        display_name: "Earth",
+        original_thumb: sampleThumb,
+        cleaned_thumb: sampleThumb,
+        input_224_thumb: sampleThumb,
+        augmented_thumbs: [{ name: "Tilted", caption: "Tilted copy", thumbnail: sampleThumb }],
+      },
+      {
+        sample_id: "s-sun",
+        label: "sun",
+        display_name: "The Sun",
+        original_thumb: sampleThumb,
+        cleaned_thumb: sampleThumb,
+        input_224_thumb: sampleThumb,
+        augmented_thumbs: [{ name: "Zoomed", caption: "Zoomed copy", thumbnail: sampleThumb }],
+      },
+    ],
+  },
+  tracked_samples: [
+    { sample_id: "s-earth", true_label: "earth", display_name: "Earth", thumbnail: sampleThumb },
+    { sample_id: "s-sun", true_label: "sun", display_name: "The Sun", thumbnail: sampleThumb },
+  ],
+  epochs: Array.from({ length: 35 }, (_, idx) => ({
+    epoch: idx + 1,
+    phase: idx < 2 ? "warmup" : "fine_tuning",
+    train_loss: 1.5 - idx * 0.02,
+    val_loss: 1.6 - idx * 0.01,
+    train_accuracy: 0.4 + idx * 0.01,
+    val_accuracy: 0.5,
+    val_macro_f1: 0.48,
+    sample_predictions: [
+      { sample_id: "s-earth", true_label: "earth", predicted_label: "earth", confidence: 0.82, correct: true, top3: [{ label: "earth", confidence: 0.82 }] },
+      { sample_id: "s-sun", true_label: "sun", predicted_label: "sun", confidence: 0.77, correct: true, top3: [{ label: "sun", confidence: 0.77 }] },
+    ],
+  })),
+  best_epoch: 35,
+  best_evaluation: {
+    classes: ["earth", "sun"],
+    confusion_matrix: [[1, 1], [0, 2]],
+    coverage_vs_accuracy: [
+      { threshold: 0.5, accepted_count: 3, total_count: 4, accepted_fraction: 0.75, accepted_accuracy: 0.667 },
+      { threshold: 0.9, accepted_count: 0, total_count: 4, accepted_fraction: 0.0, accepted_accuracy: null },
+    ],
+    per_class: [
+      { label: "earth", display_name: "Earth", support: 2, accuracy: 0.5, precision: 1.0, recall: 0.5, f1: 0.67 },
+      { label: "sun", display_name: "The Sun", support: 2, accuracy: 1.0, precision: 0.67, recall: 1.0, f1: 0.8 },
+    ],
+    total_misclassified: 18,
+    misclassified_samples: [],
+  },
+  test_evaluation: {
+    sample_count: 10,
+    accuracy: 0.6,
+    macro_f1: 0.58,
+  },
+};
+routes.set("GET /v1/health", () => ({
+  api_version: "api_v1", status: "ok", model: "mock", mock: false,
+  classes: ["earth", "sun"], threshold: 0.6, queue: { in_flight: 0, pending: 0 },
+}));
+routes.set("GET /v1/reviews", () => ({ reviews: [], retention: { capacity: 200, ttl_seconds: 7200 } }));
+routes.set("GET /v1/training/dataset", () => ({
+  available: true,
+  torch_available: true,
+  dataset_source: "local",
+  cached_backbones: { mobilenet_v3_small: false },
+  cache_warnings: ["Weights for mobilenet_v3_small are not cached offline."],
+  defaults: { epochs: 20, warmup_epochs: 2, batch_size: 8, seed: 42, backbone: "mobilenet_v3_small", pretrained: true, early_stopping: true, early_stopping_patience: 6 },
+  dataset_summary: sampleRun.dataset_summary,
+}));
+routes.set("GET /v1/training/runs", () => ({ runs: [{ run_id: sampleRun.run_id, mode: "real", state: "completed", total_epochs: 35, best_val_accuracy: 0.5 }] }));
+routes.set("GET /v1/training/status", () => ({ state: "idle" }));
+routes.set("GET /v1/training/runs/" + sampleRun.run_id, () => ({ run: sampleRun }));
+
+byId.get("token").value = "valid-token-123";
+await byId.get("connect-form").dispatch("submit");
+await flushMicrotasks();
+await byId.get("tab-setup").dispatch("click");
+await byId.get("tab-training").dispatch("click");
+await flushMicrotasks();
+await flushMicrotasks();
+
+// T26 preset 50 click + scrollable epoch grid (>30 rounds) + Real mode memory warning
+byId.get("train-mode").value = "real";
+await byId.get("train-mode").dispatch("change");
+await byId.get("preset-epochs-50").dispatch("click");
+const preset50State = {
+  epochsValue: byId.get("train-epochs").value,
+  preset50Pressed: byId.get("preset-epochs-50").getAttribute("aria-pressed"),
+  preset20Pressed: byId.get("preset-epochs-20").getAttribute("aria-pressed"),
+  epochGridClass: byId.get("epoch-grid").className,
+  memWarnHidden: byId.get("train-memory-warning").hidden,
+  earlyStoppingChecked: byId.get("train-early-stopping").checked,
+  earlyPatience: byId.get("train-early-patience").value,
+};
+
+// T8 coverage N/A, misclassified total 18, and confusion matrix "Sun" header
+await byId.get("view-developer").dispatch("click");
+const cmHeadCells = [];
+function collectTh(n) {
+  if (!n) return;
+  if (n.tagName === "TH") cmHeadCells.push(n.textContent);
+  for (const c of n.children || []) collectTh(c);
+}
+collectTh(byId.get("confusion-matrix-table").children[0]);
+const devState = {
+  coverageText: byId.get("coverage-tbody").textContent,
+  misclassifiedCount: byId.get("misclassified-count").textContent,
+  cmColHeaders: cmHeadCells,
+};
+
+// T9 How It Works body selector
+await byId.get("tab-how").dispatch("click");
+await flushMicrotasks();
+byId.get("how-body-select").value = "s-sun";
+await byId.get("how-body-select").dispatch("change");
+const howText = byId.get("preprocessing-strip").textContent;
+const augText = byId.get("augmentation-showcase").textContent;
+
+return { preset50State, devState, howText, augText };
+""")
+    assert result["preset50State"]["epochsValue"] == "50"
+    assert result["preset50State"]["preset50Pressed"] == "true"
+    assert result["preset50State"]["preset20Pressed"] == "false"
+    assert "is-scrollable" in result["preset50State"]["epochGridClass"]
+    assert result["preset50State"]["memWarnHidden"] is False
+    assert result["preset50State"]["earlyStoppingChecked"] is True
+    assert result["preset50State"]["earlyPatience"] == "6"
+    assert "N/A" in result["devState"]["coverageText"]
+    assert "0 of 4" in result["devState"]["coverageText"]
+    assert "18" in result["devState"]["misclassifiedCount"]
+    assert "Sun" in result["devState"]["cmColHeaders"]
+    assert "The " not in result["devState"]["cmColHeaders"]
+    assert "The Sun" in result["howText"]
+    assert "77%" in result["howText"]
+    assert "Zoomed" in result["augText"]
 
 
 def test_t23_visibility_aware_polling():

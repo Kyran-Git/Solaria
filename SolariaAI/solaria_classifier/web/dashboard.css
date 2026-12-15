@@ -69,7 +69,7 @@ summary {
 }
 
 .shell {
-  max-width: 1240px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: 20px 24px 32px;
 }
@@ -132,7 +132,7 @@ summary {
 }
 
 .brand-sub {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--solaria-ink-muted);
@@ -140,9 +140,15 @@ summary {
 
 .masthead-subtitle {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--solaria-ink-muted);
   line-height: 1.4;
+}
+
+.masthead-nav {
+  margin-bottom: 0;
+  border-bottom: 0;
+  gap: 6px;
 }
 
 .masthead-actions,
@@ -153,6 +159,17 @@ summary {
   flex-wrap: wrap;
   flex-shrink: 0;
   max-width: 100%;
+}
+
+.chime-btn {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.chime-btn[aria-pressed="true"] {
+  background: var(--solaria-phase-active-bg);
+  color: var(--solaria-phase-active-ink);
+  border: 2px solid var(--solaria-cta-top);
 }
 
 .connection-btn {
@@ -166,7 +183,7 @@ summary {
   border: 1px solid var(--solaria-panel-outline);
   background: var(--solaria-panel-bg);
   color: var(--solaria-ink);
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 650;
   white-space: nowrap;
   box-shadow: none;
@@ -204,6 +221,8 @@ summary {
   right: 0;
   width: min(540px, calc(100vw - 48px));
   max-width: 100%;
+  max-height: calc(100vh - 88px);
+  overflow-y: auto;
   z-index: 60;
   padding: 20px 24px;
   background: var(--solaria-card-bg);
@@ -280,7 +299,7 @@ summary {
   border-radius: 6px 6px 0 0;
   background: transparent;
   color: var(--solaria-ink-muted);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   box-shadow: none;
   white-space: nowrap;
@@ -304,13 +323,13 @@ summary {
   align-items: center;
   gap: 6px;
   padding: 2px 10px;
-  border-radius: var(--solaria-radius-pill);
-  font-size: 13px;
+  border-radius: var(--solaria-radius-control);
+  font-size: 16px;
   font-weight: 700;
   line-height: 1.3;
   background: var(--solaria-badge-bg);
   color: var(--solaria-badge-ink);
-  border: 1px solid var(--solaria-badge-border);
+  border: 1px solid var(--solaria-panel-outline);
 }
 
 .tab-status-badge::before {
@@ -362,15 +381,15 @@ summary {
   background: var(--solaria-notice-err-border);
 }
 
-/* Status pills */
+/* Status badges */
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  border: 1px solid var(--solaria-badge-border);
-  border-radius: var(--solaria-radius-pill);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
   padding: 4px 12px;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--solaria-badge-ink);
   background: var(--solaria-badge-bg);
@@ -386,14 +405,36 @@ summary {
   flex-shrink: 0;
 }
 
-.badge.connected {
+.badge.connected,
+.badge.is-ok {
   color: var(--solaria-badge-ok-ink);
   border-color: var(--solaria-badge-ok-border);
   background: var(--solaria-badge-ok-bg);
 }
 
-.badge.connected::before {
+.badge.connected::before,
+.badge.is-ok::before {
   background: var(--solaria-dot-ok);
+}
+
+.badge.is-warn {
+  background: var(--solaria-notice-warn-bg);
+  border-color: var(--solaria-notice-warn-border);
+  color: var(--solaria-notice-warn-ink);
+}
+
+.badge.is-warn::before {
+  background: var(--solaria-notice-warn-border);
+}
+
+.badge.is-err {
+  background: var(--solaria-notice-err-bg);
+  border-color: var(--solaria-notice-err-border);
+  color: var(--solaria-notice-err-ink);
+}
+
+.badge.is-err::before {
+  background: var(--solaria-notice-err-border);
 }
 
 /* Semantic notices */
@@ -403,7 +444,7 @@ summary {
   border: 1px solid var(--solaria-notice-info-border);
   background: var(--solaria-notice-info-bg);
   color: var(--solaria-notice-info-ink);
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   margin: 0 0 16px;
   display: flex;
@@ -462,7 +503,7 @@ summary {
 }
 
 .small {
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.45;
 }
 
@@ -472,7 +513,7 @@ a {
 
 code {
   font-family: var(--solaria-font-mono);
-  font-size: 13px;
+  font-size: 16px;
   background: var(--solaria-panel-bg);
   color: var(--solaria-ink-code);
   padding: 2px 6px;
@@ -484,7 +525,7 @@ code {
 /* Form controls (minimum 44px height) */
 label {
   display: block;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--solaria-ink);
   margin-bottom: 6px;
@@ -500,7 +541,7 @@ select {
   border-radius: var(--solaria-radius-btn);
   background: var(--solaria-card-bg);
   color: var(--solaria-ink-input);
-  font-size: 15px;
+  font-size: 16px;
 }
 
 input::placeholder {
@@ -526,7 +567,7 @@ button {
   background: var(--solaria-cta-top);
   color: var(--solaria-cta-ink);
   padding: 9px 16px;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
@@ -550,7 +591,6 @@ button:disabled {
   background: var(--solaria-dis-top);
   color: var(--solaria-dis-ink);
   border-color: var(--solaria-well-sh);
-  opacity: 0.65;
   cursor: not-allowed;
 }
 
@@ -559,24 +599,25 @@ button:disabled {
   align-items: center;
   justify-content: center;
   min-height: 44px;
-  border: 1px solid var(--solaria-card-border);
+  border: 1px solid var(--solaria-panel-outline);
   background: var(--solaria-panel-bg);
   color: var(--solaria-ink-link);
   padding: 8px 14px;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
   border-radius: var(--solaria-radius-btn);
 }
 
 .text-button:hover:not(:disabled) {
   background: var(--solaria-row-hover);
-  border-color: var(--solaria-panel-outline);
+  border-color: var(--solaria-ink-muted);
 }
 
 .text-button:disabled {
   background: var(--solaria-dis-top);
   color: var(--solaria-dis-ink);
-  opacity: 0.65;
+  border-color: var(--solaria-well-sh);
+  cursor: not-allowed;
 }
 
 /* Flat secondary surface wells */
@@ -589,8 +630,27 @@ button:disabled {
 details.help {
   margin-top: 12px;
   padding: 10px 14px;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--solaria-ink-well-muted);
+}
+
+#workspace-setup details.help,
+#workspace-setup details.help p {
+  font-size: 14px;
+}
+
+.connect-inline-card {
+  margin-bottom: var(--solaria-space-gap);
+}
+
+.connect-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connect-inline-form .actions {
+  margin: 0;
 }
 
 details.help summary {
@@ -608,7 +668,7 @@ details.help p {
 
 .endpoint-line {
   margin: 0 0 10px;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--solaria-ink-muted);
   display: flex;
   align-items: center;
@@ -656,7 +716,7 @@ details.help p {
 }
 
 .metrics-horizontal dt {
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--solaria-ink-well-muted);
   margin-bottom: 3px;
@@ -664,7 +724,7 @@ details.help p {
 
 .metrics-horizontal dd {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--solaria-ink);
@@ -678,7 +738,7 @@ details.help p {
   flex-wrap: wrap;
   padding: 10px 12px;
   margin-bottom: 12px;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--solaria-ink-well-muted);
 }
 
@@ -690,7 +750,7 @@ details.help p {
 
 .class-chip {
   font-family: var(--solaria-font-mono);
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--solaria-ink-code);
   background: var(--solaria-card-bg);
@@ -708,15 +768,60 @@ details.help p {
   margin-bottom: var(--solaria-space-gap);
 }
 
+.rehearsal-panel {
+  padding: 16px;
+  margin-bottom: var(--solaria-space-md);
+}
+
+.rehearsal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.rehearsal-title {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 750;
+  color: var(--solaria-ink);
+}
+
+.rehearsal-desc {
+  margin: 0;
+}
+
+.rehearsal-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rehearsal-controls label {
+  flex: 0 0 100%;
+  margin-bottom: 0;
+}
+
+.rehearsal-controls select {
+  flex: 1 1 280px;
+}
+
+.rehearsal-controls button {
+  flex-shrink: 0;
+}
+
 .retention-note {
-  font-size: 14px;
+  font-size: 16px;
   color: var(--solaria-ink-muted);
   font-weight: 500;
 }
 
 .master-detail {
   display: grid;
-  grid-template-columns: minmax(320px, 44fr) minmax(0, 56fr);
+  grid-template-columns: minmax(340px, 42fr) minmax(0, 58fr);
   gap: var(--solaria-space-gap);
   align-items: start;
 }
@@ -729,7 +834,7 @@ details.help p {
   margin: 0;
   padding: 18px 16px;
   color: var(--solaria-ink-well-muted);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
 }
 
@@ -748,7 +853,7 @@ details.help p {
 
 .player-toggle {
   width: 100%;
-  min-height: 44px;
+  min-height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -760,7 +865,7 @@ details.help p {
   background: var(--solaria-panel-bg);
   color: var(--solaria-ink);
   text-align: left;
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 700;
 }
 
@@ -785,7 +890,7 @@ details.help p {
   width: 16px;
   text-align: center;
   color: var(--solaria-ink-link);
-  font-size: 13px;
+  font-size: 16px;
   transition: transform 0.12s ease;
 }
 
@@ -795,7 +900,7 @@ details.help p {
 
 .player-id-tag {
   font-family: var(--solaria-font-mono);
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--solaria-ink-code);
   background: var(--solaria-card-bg);
@@ -805,13 +910,13 @@ details.help p {
 }
 
 .player-count-pill {
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--solaria-ink-well-muted);
   background: var(--solaria-card-bg);
-  border: 1px solid var(--solaria-card-border);
-  border-radius: var(--solaria-radius-pill);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
   padding: 2px 10px;
   white-space: nowrap;
 }
@@ -826,21 +931,22 @@ details.help p {
 .scan-row.secondary {
   display: block;
   width: 100%;
-  min-height: 44px;
+  min-height: 52px;
   text-align: left;
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px 14px;
   background: var(--solaria-card-bg);
   color: var(--solaria-ink);
-  border: 1px solid var(--solaria-card-border);
+  border: 1px solid var(--solaria-panel-outline);
   border-radius: var(--solaria-radius-btn);
+  font-size: 18px;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
 .scan-row.secondary:hover:not(:disabled) {
   background: var(--solaria-row-hover);
-  border-color: var(--solaria-panel-outline);
+  border-color: var(--solaria-ink);
 }
 
 .scan-row.secondary[aria-pressed="true"] {
@@ -860,7 +966,7 @@ details.help p {
 }
 
 .scan-title {
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 750;
   display: inline-flex;
   align-items: center;
@@ -870,7 +976,7 @@ details.help p {
 
 .scan-conf {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 18px;
   font-variant-numeric: tabular-nums;
   color: var(--solaria-ink-muted);
 }
@@ -880,7 +986,7 @@ details.help p {
 }
 
 .scan-time {
-  font-size: 13px;
+  font-size: 18px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--solaria-ink-muted);
@@ -896,7 +1002,7 @@ details.help p {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 13px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--solaria-ink-muted);
   flex-wrap: wrap;
@@ -910,7 +1016,7 @@ details.help p {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 4px;
-  font-size: 13px;
+  font-size: 18px;
   font-weight: 700;
   border: 1px solid transparent;
 }
@@ -957,7 +1063,7 @@ details.help p {
 
 .review-student {
   margin: 0 0 10px;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 650;
   color: var(--solaria-ink);
   overflow-wrap: anywhere;
@@ -998,7 +1104,7 @@ details.help p {
   gap: 12px;
   padding: 8px 0;
   border-bottom: 1px solid var(--solaria-card-border);
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .metrics > div:last-child {
@@ -1021,7 +1127,7 @@ details.help p {
 
 .quality-hint {
   margin: 8px 0 0;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--solaria-ink-muted);
 }
@@ -1036,7 +1142,7 @@ details.help p {
 
 .sub-label {
   margin: 0 0 8px;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 750;
   color: var(--solaria-ink-muted);
 }
@@ -1061,7 +1167,7 @@ details.help p {
   border: 1px solid var(--solaria-card-border);
   border-left: 3px solid var(--solaria-cta-top);
   border-radius: var(--solaria-radius-btn);
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   text-transform: capitalize;
@@ -1096,15 +1202,21 @@ details.help p {
   margin-top: 12px;
 }
 
+#save-override {
+  font-size: 18px;
+  min-height: 48px;
+  padding: 10px 20px;
+}
+
 #application-status {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--solaria-ink-muted);
 }
 
 .history-heading {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 750;
   color: var(--solaria-ink);
   margin: 0 0 8px;
@@ -1115,7 +1227,7 @@ details.help p {
   padding: 10px 14px 10px 28px;
   background: var(--solaria-card-bg);
   color: var(--solaria-ink-well-muted);
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -1125,17 +1237,25 @@ details.help p {
   padding-left: 14px;
 }
 
+.lookalike-cue {
+  margin: 0 0 14px;
+}
+
+.shortcut-hint {
+  margin: 8px 0 0;
+}
+
 .review-empty {
   padding: 28px 18px;
   text-align: center;
   background: var(--solaria-card-bg);
   color: var(--solaria-ink-well-muted);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
 }
 
 footer {
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.55;
   color: var(--solaria-ink-muted);
   border-top: 1px solid var(--solaria-card-border);
@@ -1158,6 +1278,12 @@ footer {
 
   .metrics-horizontal > div {
     border-right: 0;
+  }
+
+  .review-hero-row,
+  .predictions,
+  .form-grid-2 {
+    grid-template-columns: 1fr;
   }
 }
 

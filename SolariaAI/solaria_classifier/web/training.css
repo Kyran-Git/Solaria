@@ -1,3 +1,172 @@
+/* Setup & Under the hood workspace + sub-navigation */
+.setup-workspace,
+.readiness-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: var(--solaria-space-gap);
+  margin-bottom: var(--solaria-space-gap);
+}
+
+.setup-subnav {
+  padding: 14px 20px;
+}
+
+.setup-subnav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sub-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sub-tab-btn {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-btn);
+  background: var(--solaria-panel-bg);
+  color: var(--solaria-ink);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.sub-tab-btn:hover:not([aria-selected="true"]) {
+  background: var(--solaria-row-hover);
+  border-color: var(--solaria-ink);
+}
+
+.sub-tab-btn[aria-selected="true"] {
+  background: var(--solaria-cta-top);
+  color: var(--solaria-cta-ink);
+  border: 2px solid var(--solaria-cta-border);
+  font-weight: 750;
+}
+
+.export-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+
+.export-info {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.export-info p {
+  margin: 4px 0 0;
+}
+
+.threshold-control-box {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.threshold-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.threshold-header-row label {
+  margin-bottom: 0;
+}
+
+.threshold-readout {
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--solaria-ink);
+}
+
+.threshold-ticks {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 8px;
+  align-items: start;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--solaria-ink-muted);
+}
+
+.threshold-ticks span:last-child {
+  text-align: right;
+}
+
+.threshold-preview {
+  margin: 0;
+  font-weight: 650;
+  color: var(--solaria-ink);
+}
+
+#workspace-setup #threshold-help,
+#workspace-setup .advanced-helper {
+  font-size: 14px;
+}
+
+.diagnostics-inner {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.diag-lists-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.epoch-presets-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.preset-group-label {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--solaria-ink);
+}
+
+.epoch-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.how-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.how-picker-label {
+  margin: 0;
+}
+
+.how-body-select {
+  width: auto;
+  min-width: 200px;
+}
+
 /* Model Training & How It Works workspace styles for the Solaria Teacher Console.
  * Consumes local CSS custom properties from tokens.css (strictly offline). */
 
@@ -145,10 +314,10 @@
   align-items: center;
   gap: 8px;
   padding: 5px 12px;
-  border-radius: var(--solaria-radius-pill);
-  font-size: 14px;
+  border-radius: var(--solaria-radius-control);
+  font-size: 15px;
   font-weight: 700;
-  border: 1px solid var(--solaria-badge-border);
+  border: 1px solid var(--solaria-panel-outline);
   background: var(--solaria-badge-bg);
   color: var(--solaria-badge-ink);
 }
@@ -375,8 +544,8 @@ progress {
   -webkit-appearance: none;
   width: 100%;
   height: 14px;
-  border: 1px solid var(--solaria-card-border);
-  border-radius: var(--solaria-radius-pill);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
   background: var(--solaria-panel-bg);
   overflow: hidden;
 }
@@ -881,10 +1050,10 @@ progress::-moz-progress-bar {
   min-height: 44px;
   padding: 8px 13px;
   border-radius: var(--solaria-radius-btn);
-  border: 1px solid var(--solaria-well-sh);
+  border: 1px solid var(--solaria-panel-outline);
   background: var(--solaria-panel-bg);
   color: var(--solaria-ink);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 
@@ -925,6 +1094,12 @@ progress::-moz-progress-bar {
   border: 1px solid var(--solaria-card-border);
   border-radius: var(--solaria-radius-btn);
   margin: 12px 0;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.epoch-grid.is-scrollable .epoch-grid-cells {
+  min-width: 480px;
 }
 
 .epoch-grid-row {
@@ -1302,6 +1477,14 @@ progress::-moz-progress-bar {
   display: block;
 }
 
+.how-step-placeholder {
+  color: var(--solaria-card-bg);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+  padding: 10px;
+}
+
 .how-step-frame-grid {
   border: 2px dashed var(--solaria-cyan);
 }
@@ -1526,6 +1709,17 @@ progress::-moz-progress-bar {
   outline-offset: -3px;
 }
 
+.cm-cell.cm-3:focus-visible,
+.cm-cell.cm-4:focus-visible,
+.cm-cell.cm-5:focus-visible,
+.cm-cell.cm-3.is-selected,
+.cm-cell.cm-4.is-selected,
+.cm-cell.cm-5.is-selected {
+  outline: 3px solid var(--solaria-focus-on-dark);
+  outline-offset: -3px;
+  box-shadow: inset 0 0 0 5px var(--solaria-viewport-bg);
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -1657,7 +1851,8 @@ progress::-moz-progress-bar {
   .dev-charts-grid,
   .dev-matrix-grid,
   .advanced-grid,
-  .dev-kv-grid {
+  .dev-kv-grid,
+  .diag-lists-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -1700,4 +1895,108 @@ progress::-moz-progress-bar {
     width: 78px;
     font-size: 13px;
   }
+}
+
+/* T25 Threshold Range Slider + T26 Preset Groups (pure CSS classes, zero inline styles) */
+.threshold-slider-wrap {
+  position: relative;
+  padding-bottom: 24px;
+}
+
+#threshold-slider,
+.threshold-range {
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  accent-color: var(--solaria-cta-top);
+}
+
+#threshold-slider::-webkit-slider-runnable-track,
+.threshold-range::-webkit-slider-runnable-track {
+  height: 10px;
+  background: var(--solaria-well-mid);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
+}
+
+#threshold-slider::-webkit-slider-thumb,
+.threshold-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -10px;
+  background: var(--solaria-cta-top);
+  border: 2px solid var(--solaria-cta-border);
+  border-radius: var(--solaria-radius-control);
+  cursor: pointer;
+}
+
+#threshold-slider::-moz-range-track,
+.threshold-range::-moz-range-track {
+  height: 10px;
+  background: var(--solaria-well-mid);
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-control);
+}
+
+#threshold-slider::-moz-range-thumb,
+.threshold-range::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  background: var(--solaria-cta-top);
+  border: 2px solid var(--solaria-cta-border);
+  border-radius: var(--solaria-radius-control);
+  cursor: pointer;
+}
+
+.threshold-tick-default {
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--solaria-ink-muted);
+  white-space: nowrap;
+}
+
+.threshold-tick-default::before {
+  content: "";
+  display: block;
+  width: 2px;
+  height: 6px;
+  margin: 0 auto 2px;
+  background: var(--solaria-panel-outline);
+}
+
+.preset-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.preset-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--solaria-panel-outline);
+  border-radius: var(--solaria-radius-btn);
+  background: var(--solaria-panel-bg);
+  color: var(--solaria-ink);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.preset-btn:hover:not(:disabled):not([aria-pressed="true"]) {
+  background: var(--solaria-row-hover);
+  border-color: var(--solaria-ink);
+}
+
+.preset-btn[aria-pressed="true"] {
+  border: 2px solid var(--solaria-cta-border);
+  background: var(--solaria-cta-top);
+  color: var(--solaria-cta-ink);
+  font-weight: 750;
 }

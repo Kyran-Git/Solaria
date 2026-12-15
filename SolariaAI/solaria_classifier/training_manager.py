@@ -89,7 +89,7 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
     if mode not in {"demo", "real"}:
         raise ServiceError(400, "INPUT_INVALID", "Mode must be 'demo' or 'real'.")
 
-    epochs = payload.get("epochs", 10)
+    epochs = payload.get("epochs", 20)
     if type(epochs) is not int or not 1 <= epochs <= 100:
         raise ServiceError(400, "INPUT_INVALID", "Epochs must be an integer between 1 and 100.")
 
@@ -307,7 +307,7 @@ class TrainingManager:
             "defaults": {
                 "mode": "demo",
                 "backbone": "mobilenet_v3_small",
-                "epochs": 10,
+                "epochs": 20,
                 "warmup_epochs": 2,
                 "batch_size": 8,
                 "learning_rate": 1e-3,
@@ -628,17 +628,24 @@ class TrainingManager:
         except ValueError as exc:
             raise ServiceError(400, "INPUT_INVALID", str(exc)) from None
 
+        worker_to_join: threading.Thread | None = None
         with self._lock:
             if self._closed:
                 raise ServiceError(503, "SERVICE_UNAVAILABLE", "Service is stopping.")
             if self._active_run_id == validated and (
                 self._thread is not None and self._thread.is_alive()
             ):
-                raise ServiceError(
-                    409,
-                    "TRAINING_ACTIVE",
-                    "Wait for this training run to finish before exporting.",
-                )
+                cached = self._runs_cache.get(validated)
+                state = cached.get("state") if isinstance(cached, dict) else "running"
+                if state == "running":
+                    raise ServiceError(
+                        409,
+                        "TRAINING_ACTIVE",
+                        "Wait for this training run to finish before exporting.",
+                    )
+                worker_to_join = self._thread
+        if worker_to_join is not None:
+            worker_to_join.join(timeout=2.0)
 
         if self.runs_dir is None:
             raise ServiceError(

@@ -11,7 +11,7 @@ def main() -> None:
     t = sub.add_parser("train")
     t.add_argument("data_dir")
     t.add_argument("--output-dir", default="runs")
-    t.add_argument("--epochs", type=int, default=10)
+    t.add_argument("--epochs", type=int, default=20)
     t.add_argument("--batch-size", type=int, default=8)
     t.add_argument("--backbone", default="mobilenet_v3_small")
     t.add_argument("--learning-rate", type=float, default=1e-3)
