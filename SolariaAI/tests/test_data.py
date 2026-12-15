@@ -22,6 +22,7 @@ from solaria_classifier.data import (
     IMAGENET_MEAN,
     IMAGENET_STD,
     DatasetBundle,
+    PadToSquareResize,
     _prepare_split_assignment,
     _transform,
     build_datasets,
@@ -527,9 +528,18 @@ def test_sketch_friendly_training_transforms_and_eval_parity(tmp_path: Path) -> 
         isinstance(op, (transforms.RandomAffine, transforms.ColorJitter, transforms.RandomGrayscale))
         for op in eval_tf.transforms
     )
-    resize = next(op for op in eval_tf.transforms if isinstance(op, transforms.Resize))
-    assert resize.size == (64, 64)
-    assert resize.interpolation == transforms.InterpolationMode.BILINEAR
+    resize = next(op for op in eval_tf.transforms if isinstance(op, PadToSquareResize))
+    assert resize.size == 64
+    assert resize.interpolation == Image.Resampling.BILINEAR
+    assert resize.fill == (245, 245, 245)
+
+    rect_dark = Image.new("RGB", (160, 80), (20, 20, 20))
+    rect_tensor = eval_tf(rect_dark)
+    assert rect_tensor.shape == (3, 64, 64)
+    rect_rgb = (rect_tensor * std + mean).clamp(0.0, 1.0)
+    assert float(rect_rgb[:, :10, :].mean()) > 0.9
+    assert float(rect_rgb[:, -10:, :].mean()) > 0.9
+    assert float(rect_rgb[:, 24:40, :].mean()) < 0.15
 
     # build_datasets safely uses getattr defaults on legacy AugmentationConfig-like objects.
     _write_clean_three_split_dataset(tmp_path, splits=("train", "val", "test"), per_class=1)

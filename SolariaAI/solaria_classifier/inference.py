@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .classes import CLASS_IDS
 from .training_telemetry import compute_readiness_tier
@@ -50,6 +50,10 @@ class OnnxClassifier:
             raise ValueError("Invalid metadata resize.")
         if self.metadata.get("resize_method") != "bilinear":
             raise ValueError("Only bilinear preprocessing is supported.")
+        pad_to_square = self.metadata.get("pad_to_square", False)
+        if type(pad_to_square) is not bool:
+            raise ValueError("Invalid metadata pad_to_square.")
+        self.pad_to_square = pad_to_square
         self.mean = np.asarray(self.metadata["mean"], dtype=np.float32)
         self.std = np.asarray(self.metadata["std"], dtype=np.float32)
         if (
@@ -85,7 +89,16 @@ class OnnxClassifier:
 
     def probabilities(self, image: Image.Image, label: str | None = None) -> np.ndarray:
         height, width = self.metadata["resize"]
-        rgb = image.convert("RGB").resize((width, height), Image.Resampling.BILINEAR)
+        rgb = ImageOps.exif_transpose(image).convert("RGB")
+        if self.pad_to_square and rgb.width != rgb.height:
+            rgb = ImageOps.pad(
+                rgb,
+                (width, height),
+                method=Image.Resampling.BILINEAR,
+                color=(245, 245, 245),
+            )
+        else:
+            rgb = rgb.resize((width, height), Image.Resampling.BILINEAR)
         pixels = np.asarray(rgb, dtype=np.float32) / 255.0
         tensor = ((pixels - self.mean) / self.std).transpose(2, 0, 1)[None]
         logits = self.session.run(None, {self.input_name: tensor})[0]

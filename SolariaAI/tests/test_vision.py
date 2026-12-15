@@ -141,10 +141,12 @@ def test_cleaning_preserves_colour_on_coloured_drawing() -> None:
     out = result.image
     assert out.shape == (256, 256, 3) and out.dtype == np.uint8
 
-    # Sample the scaled coordinates of each coloured feature (360x420 -> 256x256).
-    blue_px = out[int(165 * 256 / 360), int(180 * 256 / 420)].astype(int)
-    red_px = out[int(180 * 256 / 360), int((210 + 85) * 256 / 420)].astype(int)
-    green_px = out[int(220 * 256 / 360), int(210 * 256 / 420)].astype(int)
+    # Sample the scaled coordinates of each coloured feature (360x420 -> padded 256x256).
+    scale = 256.0 / 420.0
+    pad_top = (256 - round(360 * scale)) // 2
+    blue_px = out[pad_top + round(165 * scale), round(180 * scale)].astype(int)
+    red_px = out[pad_top + round(180 * scale), round((210 + 85) * scale)].astype(int)
+    green_px = out[pad_top + round(220 * scale), round(210 * scale)].astype(int)
 
     assert blue_px[0] > blue_px[1] + 80 and blue_px[0] > blue_px[2] + 80
     assert red_px[2] > red_px[1] + 40 and red_px[2] > red_px[0] + 80
@@ -154,6 +156,24 @@ def test_cleaning_preserves_colour_on_coloured_drawing() -> None:
     assert max_spread >= 120
     gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
     assert float((gray == 255).mean()) <= 0.01
+
+
+@pytest.mark.parametrize(("height", "width"), [(360, 640), (640, 360)])
+def test_cleaning_pads_non_square_image_preserving_aspect_ratio(height: int, width: int) -> None:
+    image = np.full((height, width, 3), 235, dtype=np.uint8)
+    cv2.circle(image, (width // 2, height // 2), 90, (20, 20, 20), 5)
+
+    result = clean_image(image, CleaningConfig(output_size=256))
+    assert result.quality.passed and result.image is not None
+    assert result.image.shape == (256, 256, 3)
+
+    gray = cv2.cvtColor(result.image, cv2.COLOR_BGR2GRAY)
+    assert float((gray == 255).mean()) <= 0.01
+    ys, xs = np.nonzero(gray < 120)
+    assert len(xs) > 0 and len(ys) > 0
+    bbox_w = int(xs.max() - xs.min() + 1)
+    bbox_h = int(ys.max() - ys.min() + 1)
+    assert abs(bbox_w - bbox_h) <= 2
 
 
 def test_laplacian_blur_gate_is_resolution_invariant() -> None:
