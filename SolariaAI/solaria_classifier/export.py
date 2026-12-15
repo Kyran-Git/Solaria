@@ -200,6 +200,7 @@ def export_onnx(
         "backbone": config.backbone,
         "resize": [size, size],
         "resize_method": "bilinear",
+        "pad_to_square": True,
         "channels": "RGB (grayscale replicated to 3)",
         "mean": list(IMAGENET_MEAN),
         "std": list(IMAGENET_STD),

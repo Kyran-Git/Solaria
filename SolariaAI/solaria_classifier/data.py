@@ -63,6 +63,31 @@ def _exif_transpose_rgb(image: Image.Image) -> Image.Image:
     return ImageOps.exif_transpose(image).convert("RGB")
 
 
+class PadToSquareResize:
+    """Resize preserving aspect ratio and pad to a square with neutral paper fill."""
+
+    def __init__(
+        self,
+        size: int,
+        *,
+        fill: tuple[int, int, int] = _PAPER_FILL,
+        interpolation: Image.Resampling = Image.Resampling.BILINEAR,
+    ) -> None:
+        self.size = int(size)
+        self.fill = fill
+        self.interpolation = interpolation
+
+    def __call__(self, image: Image.Image) -> Image.Image:
+        if image.width == image.height:
+            return image.resize((self.size, self.size), self.interpolation)
+        return ImageOps.pad(
+            image,
+            (self.size, self.size),
+            method=self.interpolation,
+            color=self.fill,
+        )
+
+
 def _transform(
     train: bool,
     size: int,
@@ -79,7 +104,7 @@ def _transform(
 ) -> transforms.Compose:
     ops: list[object] = [
         transforms.Lambda(_exif_transpose_rgb),
-        transforms.Resize((size, size), interpolation=transforms.InterpolationMode.BILINEAR),
+        PadToSquareResize(size, fill=_PAPER_FILL, interpolation=Image.Resampling.BILINEAR),
     ]
     if train:
         ops += [

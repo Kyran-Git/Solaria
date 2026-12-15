@@ -77,6 +77,34 @@ def _normalize_lighting(image: np.ndarray) -> np.ndarray:
     )
 
 
+def _pad_to_square(image: np.ndarray, size: int) -> np.ndarray:
+    """Resize preserving aspect ratio and pad symmetrically with neutral paper fill."""
+    height, width = image.shape[:2]
+    scale = float(size) / float(max(height, width, 1))
+    new_w = max(1, min(size, round(width * scale)))
+    new_h = max(1, min(size, round(height * scale)))
+    interpolation = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    resized = cv2.resize(image, (new_w, new_h), interpolation=interpolation)
+    if new_w == size and new_h == size:
+        return resized
+
+    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    fill_val = round(float(np.clip(np.percentile(gray, 90), 200.0, 240.0)))
+    pad_top = (size - new_h) // 2
+    pad_bottom = size - new_h - pad_top
+    pad_left = (size - new_w) // 2
+    pad_right = size - new_w - pad_left
+    return cv2.copyMakeBorder(
+        resized,
+        pad_top,
+        pad_bottom,
+        pad_left,
+        pad_right,
+        cv2.BORDER_CONSTANT,
+        value=(fill_val, fill_val, fill_val),
+    )
+
+
 def clean_image(image: np.ndarray, config: CleaningConfig | None = None) -> CleaningResult:
     config = config or CleaningConfig()
     corners = _page_corners(image)
@@ -92,22 +120,30 @@ def clean_image(image: np.ndarray, config: CleaningConfig | None = None) -> Clea
         ordered[2] = corners[np.argmax(sums)]
         ordered[1] = corners[np.argmin(differences)]
         ordered[3] = corners[np.argmax(differences)]
+        tl, tr, br, bl = ordered
+        nat_w = max(float(np.linalg.norm(tr - tl)), float(np.linalg.norm(br - bl)))
+        nat_h = max(float(np.linalg.norm(bl - tl)), float(np.linalg.norm(br - tr)))
+        nat_max = max(nat_w, nat_h, 1.0)
+        warp_scale = min(1.0, float(size) / nat_max) if size > 0 else 1.0
+        dst_w = max(4, round(nat_w * warp_scale))
+        dst_h = max(4, round(nat_h * warp_scale))
         destination = np.array(
-            [[0, 0], [size - 1, 0], [size - 1, size - 1], [0, size - 1]],
+            [[0, 0], [dst_w - 1, 0], [dst_w - 1, dst_h - 1], [0, dst_h - 1]],
             dtype=np.float32,
         )
         corrected = cv2.warpPerspective(
-            image, cv2.getPerspectiveTransform(ordered, destination), (size, size)
+            image, cv2.getPerspectiveTransform(ordered, destination), (dst_w, dst_h)
         )
         # Remove the detected page edge before looking for drawing ink.
-        margin = max(1, size // 40)
-        corrected = corrected[margin:-margin, margin:-margin]
+        margin_x = max(1, dst_w // 40)
+        margin_y = max(1, dst_h // 40)
+        if dst_w > 2 * margin_x and dst_h > 2 * margin_y:
+            corrected = corrected[margin_y:-margin_y, margin_x:-margin_x]
         page_area_ratio = cv2.contourArea(ordered) / float(image.shape[0] * image.shape[1])
     quality = evaluate_quality(corrected, page_area_ratio, config.quality)
     if quality.passed:
         normalized = _normalize_lighting(corrected)
-        interpolation = cv2.INTER_AREA if min(normalized.shape[:2]) > size else cv2.INTER_LINEAR
-        corrected = cv2.resize(normalized, (size, size), interpolation=interpolation)
+        corrected = _pad_to_square(normalized, size)
     if config.debug_dir:
         debug = Path(config.debug_dir)
         debug.mkdir(parents=True, exist_ok=True)

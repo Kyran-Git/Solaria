@@ -375,6 +375,7 @@ def test_onnx_export_matches_pytorch(tmp_path: Path, backbone: str) -> None:
         "backbone": backbone,
         "resize": [224, 224],
         "resize_method": "bilinear",
+        "pad_to_square": True,
         "channels": "RGB (grayscale replicated to 3)",
         "mean": list(IMAGENET_MEAN),
         "std": list(IMAGENET_STD),
