@@ -26,7 +26,7 @@ class TrainConfig:
     data_dir: str
     output_dir: str = "runs"
     backbone: str = "mobilenet_v3_small"
-    epochs: int = 10
+    epochs: int = 20
     batch_size: int = 8
     learning_rate: float = 1e-3
     fine_tune_learning_rate: float = 1e-4
@@ -35,6 +35,8 @@ class TrainConfig:
     seed: int = 42
     grayscale: bool = False
     pretrained: bool = True
+    early_stopping: bool = True
+    early_stopping_patience: int = 6
     augmentation: AugmentationConfig = field(default_factory=AugmentationConfig)
 
     def save_resolved(self, path: Path, classes: list[str]) -> None:

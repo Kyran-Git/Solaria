@@ -8,7 +8,7 @@
 
   const DISPLAY_NAMES = {
     earth: "Earth",
-    moon: "Moon",
+    moon: "The Moon",
     mercury: "Mercury",
     venus: "Venus",
     mars: "Mars",
@@ -20,8 +20,7 @@
     the_sun: "The Sun",
   };
 
-  // Starting validation accuracy threshold for marking a model ready for Minecraft.
-  const READY_ACCURACY_THRESHOLD = 0.5;
+  const EPOCH_PRESETS = [5, 10, 20, 30, 50, 100];
   const CHANCE_TOLERANCE = 0.01;
   const SMALL_VAL_SET_THRESHOLD = 50;
 
@@ -41,6 +40,7 @@
 
   let settingsOpen = false;
   let selectedSampleId = "";
+  let selectedHowSampleId = "";
   let scrubEpoch = 1;
   let followLive = true;
   let playTimer = null;
@@ -244,16 +244,32 @@
     }
   }
 
+  function shouldPollTraining() {
+    if (!connected || (typeof document !== "undefined" && document.hidden)) return false;
+    if (activeTab === "training") return true;
+    return Boolean(statusInfo && statusInfo.state === "running");
+  }
+
   function schedulePoll() {
     stopPolling();
-    if (!connected) return;
+    if (!shouldPollTraining()) return;
     const isRunning = statusInfo && statusInfo.state === "running";
-    const intervalMs = isRunning ? 1500 : 6000;
+    const intervalMs = activeTab === "training" ? (isRunning ? 1500 : 6000) : 6000;
     const capturedGen = sessionGen;
     pollTimer = setTimeout(() => {
-      if (!connected || capturedGen !== sessionGen) return;
+      if (!shouldPollTraining() || capturedGen !== sessionGen) return;
       pollTick(capturedGen);
     }, intervalMs);
+  }
+
+  function syncEpochPresetButtons(val, disabled) {
+    const num = Number(val);
+    for (const preset of EPOCH_PRESETS) {
+      const btn = el(`preset-epochs-${preset}`);
+      if (!btn) continue;
+      btn.setAttribute("aria-pressed", String(num === preset));
+      if (typeof disabled === "boolean") btn.disabled = disabled;
+    }
   }
 
   function updateControls() {
@@ -274,11 +290,16 @@
       "train-warmup",
       "train-batch-size",
       "train-seed",
+      "train-early-stopping",
+      "train-early-patience",
       "train-start-btn",
     ]) {
       const node = el(id);
       if (node) node.disabled = disableForm;
     }
+    const epochsInput = el("train-epochs");
+    syncEpochPresetButtons(epochsInput ? epochsInput.value : 20, disableForm);
+
     const stopBtn = el("train-stop-btn");
     if (stopBtn) stopBtn.disabled = !connected || !isRunning || startingOrStopping;
 
@@ -298,32 +319,60 @@
       pretrainedCb.disabled = disableForm || !isRealMode || !(torchOk && datasetInfo && datasetInfo.available);
     }
     if (!connected || !datasetInfo) {
-      text("train-pretrained-note", "Uses ImageNet knowledge so the AI learns faster from small classroom drawing sets (Real PyTorch only).");
+      text("train-pretrained-note", "Uses cached ImageNet weights so small drawing sets learn faster (Real AI training only).");
     } else if (!isRealMode) {
-      text("train-pretrained-note", "Uses ImageNet knowledge so the AI learns faster from small classroom drawing sets. Switch Training mode to Real PyTorch to configure.");
+      text("train-pretrained-note", "Uses cached ImageNet weights so small drawing sets learn faster. Switch Training mode to Real AI training to configure.");
     } else {
-      text("train-pretrained-note", "Uses ImageNet knowledge so the AI learns faster from small classroom drawing sets. Uncheck to train from scratch.");
+      text("train-pretrained-note", "Uses cached ImageNet weights so small drawing sets learn faster. Uncheck to train from scratch.");
+    }
+
+    const memWarn = el("train-memory-warning");
+    if (memWarn) memWarn.hidden = !(connected && isRealMode);
+
+    const cacheWarn = el("train-cache-warning");
+    if (cacheWarn) {
+      const selectedBackbone = el("train-backbone") ? el("train-backbone").value : "mobilenet_v3_small";
+      const cached = datasetInfo?.cached_backbones;
+      const isUncached = Array.isArray(cached)
+        ? !cached.includes(selectedBackbone)
+        : Boolean(cached && typeof cached === "object" && cached[selectedBackbone] === false);
+      const missingCache = Boolean(
+        connected && isRealMode && pretrainedCb && pretrainedCb.checked && isUncached
+      );
+      if (missingCache) {
+        const warnings = Array.isArray(datasetInfo?.cache_warnings) ? datasetInfo.cache_warnings : [];
+        const matched = warnings.find((w) => String(w).includes(selectedBackbone));
+        cacheWarn.textContent = matched || `Offline pretrained weights for ${selectedBackbone} are not cached. Run cache-weights while online first.`;
+        cacheWarn.hidden = false;
+      } else {
+        cacheWarn.hidden = true;
+        cacheWarn.textContent = "";
+      }
     }
 
     if (!connected) {
-      text("train-mode-note", "Connect to inspect dataset availability and PyTorch support.");
+      text("train-mode-note", "Connect to inspect dataset availability and Real AI training support.");
     } else if (!datasetInfo) {
       text("train-mode-note", "Loading dataset capabilities...");
     } else if (!torchOk) {
       text(
         "train-mode-note",
-        `Classroom Demo is ready (${datasetInfo.dataset_source || "dataset"}). Real PyTorch is disabled because PyTorch is not installed on this runtime.`
+        `Demo preview is ready (${datasetInfo.dataset_source || "dataset"}). Real AI training is disabled because PyTorch is not installed.`
       );
     } else if (!datasetInfo.available) {
       text(
         "train-mode-note",
-        "No local drawing folders found on disk. Classroom Demo can still run using deterministic generated planet sketches."
+        "No local drawing folders found on disk. Demo preview can still run using generated sketches."
       );
     } else {
       text(
         "train-mode-note",
-        `Dataset source: ${datasetInfo.dataset_source}. Both Classroom Demo and Real PyTorch are available.`
+        `Dataset source: ${datasetInfo.dataset_source}. Both Demo preview and Real AI training are available.`
       );
+    }
+
+    if (window.SolariaDashboard && typeof window.SolariaDashboard.updateExportEligibility === "function") {
+      window.SolariaDashboard.updateExportEligibility(currentRun);
     }
   }
 
@@ -343,9 +392,11 @@
     }
     const defs = datasetInfo.defaults || {};
     if (bbSelect && defs.backbone && backbones.includes(defs.backbone)) bbSelect.value = defs.backbone;
-    if (typeof defs.epochs === "number") {
-      const node = el("train-epochs");
-      if (node) node.value = String(defs.epochs);
+    const epNode = el("train-epochs");
+    if (epNode) {
+      const defEp = typeof defs.epochs === "number" && EPOCH_PRESETS.includes(defs.epochs) ? defs.epochs : 20;
+      epNode.value = String(defEp);
+      syncEpochPresetButtons(defEp);
     }
     if (typeof defs.warmup_epochs === "number") {
       const node = el("train-warmup");
@@ -358,6 +409,14 @@
     if (typeof defs.seed === "number") {
       const node = el("train-seed");
       if (node) node.value = String(defs.seed);
+    }
+    const earlyCb = el("train-early-stopping");
+    if (earlyCb) {
+      earlyCb.checked = typeof defs.early_stopping === "boolean" ? defs.early_stopping : true;
+    }
+    const patienceNode = el("train-early-patience");
+    if (patienceNode && typeof defs.early_stopping_patience === "number") {
+      patienceNode.value = String(defs.early_stopping_patience);
     }
     const pretrainedCb = el("train-pretrained");
     if (pretrainedCb) {
@@ -377,18 +436,34 @@
       select.value = "";
       return;
     }
-    select.replaceChildren(...runsList.map((item) => {
+    const buildOption = (item) => {
       const opt = document.createElement("option");
       opt.value = item.run_id;
-      const modeLabel = item.mode === "real" ? "Real PyTorch" : "Classroom Demo";
+      const modeLabel = item.mode === "real" ? "Real AI" : "Demo preview";
       const statusWord = formatStatusWord(item.state);
       const totalEp = Number(item.total_epochs || 0);
-      const epPart = totalEp > 0 ? ` · ${totalEp} ${totalEp === 1 ? "epoch" : "epochs"}` : "";
-      const accPart = typeof item.best_val_accuracy === "number" ? ` · ${formatCleanPct(item.best_val_accuracy)}` : "";
+      const epPart = totalEp > 0 ? ` · ${totalEp} ${totalEp === 1 ? "round" : "rounds"}` : "";
+      const accPart = typeof item.best_val_accuracy === "number" ? ` · best check ${formatCleanPct(item.best_val_accuracy)}` : "";
       const livePrefix = statusInfo && statusInfo.run_id === item.run_id && statusInfo.state === "running" ? "[LIVE] " : "";
       opt.textContent = `${livePrefix}${item.run_id} · ${modeLabel} · ${statusWord}${epPart}${accPart}`;
       return opt;
-    }));
+    };
+    const realRuns = runsList.filter((item) => item.mode === "real");
+    const demoRuns = runsList.filter((item) => item.mode !== "real");
+    const children = [];
+    if (realRuns.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "Real AI runs";
+      grp.append(...realRuns.map(buildOption));
+      children.push(grp);
+    }
+    if (demoRuns.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "Demo previews (simulated, not real accuracy)";
+      grp.append(...demoRuns.map(buildOption));
+      children.push(grp);
+    }
+    select.replaceChildren(...children);
     if (selectedRunId && runsList.some((r) => r.run_id === selectedRunId)) {
       select.value = selectedRunId;
     }
@@ -452,11 +527,21 @@
     const explanation = run?.phase_explanation
       || statusInfo?.summary
       || (connected
-        ? "Dataset inspected. Choose Classroom Demo or Real PyTorch to start training."
-        : "Connect with your startup token to inspect dataset splits or run a training session.");
+        ? "Dataset inspected. Choose Demo preview or Real AI training to start."
+        : "Connect with your classroom password to inspect drawings or run training.");
     text("train-phase-text", explanation);
 
-    text("train-epoch-readout", totalEpochs > 0 ? `${currentEpoch} / ${totalEpochs}` : "—");
+    text("train-epoch-readout", totalEpochs > 0 ? `Round ${currentEpoch} / ${totalEpochs}` : "—");
+    const etaEl = el("train-eta-readout");
+    if (etaEl) {
+      if (isRunning && currentEpoch >= 1 && totalEpochs > currentEpoch && typeof run?.duration_seconds === "number" && run.duration_seconds > 0) {
+        const avgSec = run.duration_seconds / currentEpoch;
+        const etaSec = Math.max(1, Math.round(avgSec * (totalEpochs - currentEpoch)));
+        etaEl.textContent = `Est. remaining: ~${formatDuration(etaSec)}`;
+      } else {
+        etaEl.textContent = "";
+      }
+    }
     const latestEp = latestEpochForRun(run);
     const liveAcc = latestEp ? latestEp.val_accuracy : statusInfo?.val_accuracy;
     text("train-live-acc", formatCleanPct(liveAcc));
@@ -464,36 +549,62 @@
     text("train-best-acc", bestEp ? formatCleanPct(bestEp.val_accuracy) : "—");
   }
 
-  function populateVerdictStats(run, valAcc, trainAcc, chance, valCount) {
+  function getTestEvalCounts(run) {
+    const testEval = run?.test_evaluation;
+    if (!testEval || typeof testEval.accuracy !== "number") return null;
+    let count = typeof testEval.sample_count === "number" ? testEval.sample_count : null;
+    if (count == null && Array.isArray(testEval.per_class)) {
+      const sum = testEval.per_class.reduce((acc, row) => acc + Number(row.support || 0), 0);
+      if (sum > 0) count = sum;
+    }
+    const correct = count != null && count > 0 ? Math.round(testEval.accuracy * count) : null;
+    return { acc: testEval.accuracy, count, correct };
+  }
+
+  function computeRunReadinessTier(run) {
+    if (!run || run.mode !== "real") return "not_ready";
+    const t = getTestEvalCounts(run);
+    if (!t || !t.count || t.acc < 0.2) return "not_ready";
+    if (t.count >= 50 && t.acc >= 0.6 && Boolean(run.model_ready)) return "ready";
+    return "experimental";
+  }
+
+  function populateVerdictStats(run, bestValAcc, bestEpNum, chance) {
     const statsRow = el("verdict-stats-row");
-    const hasVal = typeof valAcc === "number" && !Number.isNaN(valAcc);
-    if (!hasVal) {
+    const testInfo = getTestEvalCounts(run);
+    const hasBest = typeof bestValAcc === "number" && !Number.isNaN(bestValAcc);
+    if (!hasBest && !testInfo) {
       if (statsRow) statsRow.hidden = true;
       text("verdict-hero-stat", "—");
-      text("verdict-hero-label", "check drawings guessed right");
+      text("verdict-hero-label", "unseen test drawings guessed right");
       text("verdict-chance-stat", "—");
-      text("verdict-chance-label", `check accuracy (${formatCleanPct(chance)} is random)`);
+      text("verdict-chance-label", "best check score");
       text("verdict-train-stat", "—");
-      text("verdict-train-label", "on its own practice drawings");
+      text("verdict-train-label", "random guessing across 10 bodies");
       return;
     }
 
     if (statsRow) statsRow.hidden = false;
-    const correctCount = valCount > 0 ? Math.round(valAcc * valCount) : null;
-    text("verdict-hero-stat", valCount > 0 ? `${correctCount} of ${valCount}` : formatCleanPct(valAcc));
-    text("verdict-hero-label", "check drawings guessed right");
+    if (testInfo && testInfo.count) {
+      text("verdict-hero-stat", `${testInfo.correct} of ${testInfo.count} (${formatCleanPct(testInfo.acc)})`);
+      text("verdict-hero-label", testInfo.count < 50
+        ? "unseen test drawings (small test set)"
+        : "unseen test drawings guessed right");
+    } else {
+      text("verdict-hero-stat", "Not tested yet");
+      text("verdict-hero-label", "unseen test drawings");
+    }
 
-    text("verdict-chance-stat", formatCleanPct(valAcc));
-    const nearChance = Math.abs(valAcc - chance) <= 0.02 + 1e-9;
-    text(
-      "verdict-chance-label",
-      nearChance
-        ? "same as random guessing"
-        : `check accuracy (${formatCleanPct(chance)} is random)`
-    );
+    if (hasBest) {
+      text("verdict-chance-stat", formatCleanPct(bestValAcc));
+      text("verdict-chance-label", bestEpNum ? `best check score (round ${bestEpNum})` : "best check score");
+    } else {
+      text("verdict-chance-stat", "—");
+      text("verdict-chance-label", "best check score");
+    }
 
-    text("verdict-train-stat", formatCleanPct(trainAcc));
-    text("verdict-train-label", "on its own practice drawings");
+    text("verdict-train-stat", formatCleanPct(chance));
+    text("verdict-train-label", "random guessing across 10 bodies");
   }
 
   function renderVerdictCard() {
@@ -513,13 +624,13 @@
     const run = currentRun;
     const numClasses = getNumClasses(run);
     const chance = 1 / numClasses;
-    const valCount = getValCount(run);
     const latestEp = latestEpochForRun(run);
     const bestEp = bestEpochForRun(run);
-    const valAcc = typeof latestEp?.val_accuracy === "number"
-      ? latestEp.val_accuracy
+    const bestValAcc = typeof run?.best_evaluation?.accuracy === "number"
+      ? run.best_evaluation.accuracy
       : (typeof bestEp?.val_accuracy === "number" ? bestEp.val_accuracy : statusInfo?.val_accuracy);
-    const trainAcc = typeof latestEp?.train_accuracy === "number" ? latestEp.train_accuracy : null;
+    const bestEpNum = run?.best_epoch || bestEp?.epoch || null;
+    const liveValAcc = typeof latestEp?.val_accuracy === "number" ? latestEp.val_accuracy : bestValAcc;
     const totalEpochs = plannedTotalEpochs(run);
     const currentEpoch = run ? (run.epochs?.length || 0) : (statusInfo?.epoch ?? 0);
 
@@ -536,7 +647,7 @@
         : [];
       if (modeBadge) {
         modeBadge.hidden = false;
-        modeBadge.textContent = isDemo ? "Classroom Demo" : "Real PyTorch";
+        modeBadge.textContent = isDemo ? "Demo preview" : "Real AI training";
         modeBadge.className = `badge training-pill${isDemo ? " is-demo" : ""}`;
       }
       if (pretrainedBadge) {
@@ -545,7 +656,7 @@
           const hasPretrainedFallback = !usedPretrained && runWarnings.some((w) => w.toLowerCase().includes("pretrained"));
           pretrainedBadge.hidden = false;
           pretrainedBadge.textContent = usedPretrained
-            ? "Pretrained (ImageNet)"
+            ? "Pretrained weights"
             : (hasPretrainedFallback ? "From scratch (offline fallback)" : "Trained from scratch");
           pretrainedBadge.className = `badge training-pill${usedPretrained ? " is-ready" : (hasPretrainedFallback ? " is-warn" : "")}`;
         } else {
@@ -556,7 +667,7 @@
       }
       if (demoBanner) {
         demoBanner.hidden = !isDemo;
-        demoBanner.textContent = "Classroom demo mode: displays real student drawing previews with simulated learning curves. It does not replace the live Minecraft ONNX model.";
+        demoBanner.textContent = "Demo preview: shows simulated learning curves using your drawing previews. It never replaces the classroom model.";
       }
       if (warningsBanner) {
         warningsBanner.hidden = runWarnings.length === 0;
@@ -578,9 +689,9 @@
     // Muted run label
     if (run && connected) {
       const shortId = formatShortRunId(run.run_id);
-      const modeText = run.mode === "real" ? "Real PyTorch" : "Classroom Demo";
+      const modeText = run.mode === "real" ? "Real AI" : "Demo preview";
       const pretrainedText = run.mode === "real" ? (run.config?.pretrained ? " · Pretrained" : " · Scratch") : "";
-      const epText = totalEpochs > 0 ? ` · ${totalEpochs} ${totalEpochs === 1 ? "epoch" : "epochs"}` : "";
+      const epText = totalEpochs > 0 ? ` · ${totalEpochs} ${totalEpochs === 1 ? "round" : "rounds"}` : "";
       const statusText = formatStatusWord(run.state);
       text("verdict-run-label", `Run ${shortId} · ${modeText}${pretrainedText}${epText} · ${statusText}`);
     } else {
@@ -590,7 +701,7 @@
     // Reset default banners
     if (notImprovingBanner) {
       notImprovingBanner.hidden = true;
-      notImprovingBanner.textContent = "The AI is not improving yet. Its guesses are no better than chance. A teacher may need to check the settings.";
+      notImprovingBanner.textContent = "The AI is not improving yet. Its guesses are no better than random guessing.";
     }
     if (errBanner) {
       errBanner.hidden = true;
@@ -605,14 +716,14 @@
         pill.textContent = "Not connected";
       }
       text("verdict-headline", "Connect to your service to see training");
-      populateVerdictStats(null, null, null, chance, 0);
+      populateVerdictStats(null, null, null, chance);
       if (adviceEl) {
         adviceEl.hidden = false;
-        adviceEl.textContent = "Open the connection details.";
+        adviceEl.textContent = "Enter your classroom password on Student scans first.";
       }
       if (newRunBtn) {
         newRunBtn.disabled = false;
-        newRunBtn.textContent = "Open connection details";
+        newRunBtn.textContent = "Connect first";
       }
       if (toggleSettingsBtn) toggleSettingsBtn.disabled = true;
       setSettingsOpen(false);
@@ -639,7 +750,7 @@
         "verdict-headline",
         activeState === "failed" ? "Training stopped with a problem" : "Could not reach training status"
       );
-      populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+      populateVerdictStats(run, bestValAcc, bestEpNum, chance);
       if (adviceEl) {
         adviceEl.hidden = false;
         adviceEl.textContent = "Review the error details below and your training settings, then try starting a new run.";
@@ -663,12 +774,12 @@
       if (pill) {
         pill.className = "verdict-pill is-running";
         pill.textContent = totalEpochs > 0
-          ? `Training · epoch ${currentEpoch} of ${totalEpochs}`
+          ? `Training · round ${currentEpoch} of ${totalEpochs}`
           : "Training";
       }
-      const learningAboveChance = typeof valAcc === "number" && valAcc > chance + 0.05;
+      const learningAboveChance = typeof liveValAcc === "number" && liveValAcc > chance + 0.05;
       text("verdict-headline", learningAboveChance ? "The AI is learning" : "Still warming up");
-      populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+      populateVerdictStats(run, bestValAcc, bestEpNum, chance);
       if (adviceEl) {
         adviceEl.hidden = true;
         adviceEl.textContent = "";
@@ -693,10 +804,10 @@
         pill.textContent = "No runs yet";
       }
       text("verdict-headline", "Start a run to train the AI");
-      populateVerdictStats(null, null, null, chance, 0);
+      populateVerdictStats(null, null, null, chance);
       if (adviceEl) {
         adviceEl.hidden = false;
-        adviceEl.textContent = "Choose Classroom Demo or Real PyTorch in training settings to begin.";
+        adviceEl.textContent = "Choose Demo preview or Real AI training in Training settings to begin.";
       }
       if (newRunBtn) {
         newRunBtn.disabled = startingOrStopping;
@@ -712,10 +823,10 @@
       if (card) card.className = "card verdict-card is-warn";
       if (pill) {
         pill.className = "verdict-pill is-warn";
-        pill.textContent = "Stopped · not ready for Minecraft";
+        pill.textContent = "Stopped · not ready for class";
       }
       text("verdict-headline", "Training was stopped early");
-      populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+      populateVerdictStats(run, bestValAcc, bestEpNum, chance);
       if (adviceEl) {
         adviceEl.hidden = false;
         adviceEl.textContent = "Start a new run when you are ready to train again.";
@@ -729,19 +840,44 @@
       return;
     }
 
-    // Completed run: State 4 (Ready) vs State 3 (Finished, not ready)
-    const isReady = typeof valAcc === "number" && valAcc > READY_ACCURACY_THRESHOLD;
-    if (isReady) {
+    // Demo run never shows "Ready"
+    if (run.mode === "demo") {
+      if (card) card.className = "card verdict-card is-neutral";
+      if (pill) {
+        pill.className = "verdict-pill is-neutral";
+        pill.textContent = "Demo preview finished (not a real model)";
+      }
+      text("verdict-headline", "Demo preview complete");
+      populateVerdictStats(run, bestValAcc, bestEpNum, chance);
+      if (adviceEl) {
+        adviceEl.hidden = false;
+        adviceEl.textContent = "Simulated example only. Switch to Real AI training to build a real model.";
+      }
+      if (newRunBtn) {
+        newRunBtn.disabled = startingOrStopping;
+        newRunBtn.textContent = "Start a new run";
+      }
+      renderProgressStrip(run, "completed", false);
+      syncTabBadge("idle");
+      return;
+    }
+
+    // Real completed run: Decision 8 readiness tiers
+    const tier = computeRunReadinessTier(run);
+    const earlyNote = run.early_stopped
+      ? ` Stopped early at round ${run.stopped_epoch} because check loss stopped improving (kept best model from round ${run.best_epoch}).`
+      : "";
+    if (tier === "ready") {
       if (card) card.className = "card verdict-card is-ok";
       if (pill) {
         pill.className = "verdict-pill is-ok";
-        pill.textContent = "Ready for Minecraft";
+        pill.textContent = "Ready";
       }
-      text("verdict-headline", "The AI is ready");
-      populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+      text("verdict-headline", "Suggestions are usually right, and you still review every scan");
+      populateVerdictStats(run, bestValAcc, bestEpNum, chance);
       if (adviceEl) {
-        adviceEl.hidden = true;
-        adviceEl.textContent = "";
+        adviceEl.hidden = !earlyNote;
+        adviceEl.textContent = earlyNote.trim();
       }
       if (newRunBtn) {
         newRunBtn.disabled = startingOrStopping;
@@ -752,18 +888,39 @@
       return;
     }
 
-    // State 3: Finished, accuracy <= READY_ACCURACY_THRESHOLD
+    if (tier === "experimental") {
+      if (card) card.className = "card verdict-card is-warn";
+      if (pill) {
+        pill.className = "verdict-pill is-warn";
+        pill.textContent = "Experimental";
+      }
+      text("verdict-headline", "Expect to correct many scans");
+      populateVerdictStats(run, bestValAcc, bestEpNum, chance);
+      if (adviceEl) {
+        adviceEl.hidden = false;
+        adviceEl.textContent = `This model needs at least 50 unseen test drawings at 60%+ accuracy to reach Ready.${earlyNote}`;
+      }
+      if (newRunBtn) {
+        newRunBtn.disabled = startingOrStopping;
+        newRunBtn.textContent = "Start a new run";
+      }
+      renderProgressStrip(run, "completed", false);
+      syncTabBadge("not-ready");
+      return;
+    }
+
+    // Not ready
     const stuck = isStuckAtChance(run);
     if (card) card.className = "card verdict-card is-warn";
     if (pill) {
       pill.className = "verdict-pill is-warn";
-      pill.textContent = "Finished · not ready for Minecraft";
+      pill.textContent = "Not ready";
     }
-    text("verdict-headline", stuck ? "The AI is not learning yet" : "The AI needs more practice");
-    populateVerdictStats(run, valAcc, trainAcc, chance, valCount);
+    text("verdict-headline", stuck ? "The AI is not learning yet" : "Use Demo mode or review every scan yourself");
+    populateVerdictStats(run, bestValAcc, bestEpNum, chance);
     if (adviceEl) {
       adviceEl.hidden = false;
-      adviceEl.textContent = "Try collecting more drawings of each planet, then start a new run.";
+      adviceEl.textContent = `Collect more varied drawings across all 10 Solar System bodies, then start a new run.${earlyNote}`;
     }
     if (notImprovingBanner) {
       notImprovingBanner.hidden = !stuck;
@@ -833,10 +990,13 @@
 
     const ep = epochs[scrubEpoch - 1];
     const totalEpochs = Math.max(epochs.length, plannedTotalEpochs(run) || epochs.length);
-    text("scrubber-epoch-label", `Epoch ${ep.epoch} of ${totalEpochs}`);
+    text("scrubber-epoch-label", `Round ${ep.epoch} of ${totalEpochs}`);
+    if (scrubber) {
+      scrubber.setAttribute("aria-valuetext", `Round ${ep.epoch} of ${totalEpochs}, check score ${formatCleanPct(ep.val_accuracy)}`);
+    }
     if (metricsEl) {
       metricsEl.hidden = false;
-      metricsEl.textContent = `Check drawings: ${formatCleanPct(ep.val_accuracy)} · Practice drawings: ${formatCleanPct(ep.train_accuracy)}`;
+      metricsEl.textContent = `Check drawings: ${formatCleanPct(ep.val_accuracy)} · Learn drawings: ${formatCleanPct(ep.train_accuracy)}`;
     }
 
     const predBySample = new Map();
@@ -981,13 +1141,15 @@
     const tracked = Array.isArray(run?.tracked_samples) ? run.tracked_samples.slice(0, 10) : [];
 
     if (!epochs.length || !tracked.length) {
+      grid.className = "epoch-grid";
       grid.replaceChildren();
-      grid.setAttribute("aria-label", "No epochs recorded yet.");
-      text("epoch-grid-summary", "Start or select a run to see which planets the AI got right in each epoch.");
+      grid.setAttribute("aria-label", "No rounds recorded yet.");
+      text("epoch-grid-summary", "Start or select a run to see which drawings the AI got right in each round.");
       return;
     }
 
     const totalEpochs = Math.max(epochs.length, plannedTotalEpochs(run) || epochs.length);
+    grid.className = totalEpochs > 30 ? "epoch-grid is-scrollable" : "epoch-grid";
     const summary = getSummary(run);
     const predMaps = epochs.map((ep) => {
       const m = new Map();
@@ -1117,15 +1279,7 @@
     const chancePct = formatCleanPct(chance);
     const totalX = Math.max(epochs.length, plannedTotalEpochs(run) || epochs.length);
 
-    const allVals = epochs
-      .flatMap((ep) => [ep.val_accuracy, ep.train_accuracy])
-      .filter((v) => typeof v === "number" && Number.isFinite(v));
-    const maxVal = Math.max(chance, ...allVals, 0);
-
-    let yMax = 1.0;
-    if (maxVal <= 0.38) yMax = 0.4;
-    else if (maxVal <= 0.58) yMax = 0.6;
-    else if (maxVal <= 0.78) yMax = 0.8;
+    const yMax = 1.0;
 
     const xForEpoch = (epNum) => {
       if (totalX <= 1) return pad.left + plotW / 2;
@@ -1139,7 +1293,7 @@
     const nodes = [];
 
     // Horizontal grid lines and Y-axis ticks (13px font)
-    const ySteps = yMax === 0.6 ? 3 : 4;
+    const ySteps = 4;
     for (let i = 0; i <= ySteps; i++) {
       const val = (i / ySteps) * yMax;
       const y = yForVal(val);
@@ -1518,7 +1672,7 @@
 
     text(
       "dataset-balance-note",
-      summary.balance_note || `${summary.total_images ?? totalCount} total drawings across ${summary.per_class.length} planets.`
+      `${summary.balance_note || `${summary.total_images ?? totalCount} total drawings across ${summary.per_class.length} bodies.`} Drawings are split by image, not by student, so scores on small sets can look higher than on new students.`
     );
 
     renderDeveloperDatasetCanvas();
@@ -1559,65 +1713,92 @@
 
   function renderPreprocessingAndAugmentations() {
     const summary = getSummary(currentRun);
+    const howSamples = Array.isArray(summary?.how_it_works_samples) ? summary.how_it_works_samples : [];
     const augList = normalizeAugExamples(summary?.augmentation_examples, summary);
     const tracked = Array.isArray(currentRun?.tracked_samples) ? currentRun.tracked_samples : [];
 
-    const primaryAug = augList[0] || null;
-    const primaryTracked = tracked[0] || null;
-    const origThumb = primaryAug?.origThumb || primaryTracked?.thumbnail || null;
-    const variant0Thumb = primaryAug?.variants?.[0]?.thumbnail || origThumb;
-    const sampleTitle = primaryAug?.title
-      || (primaryTracked ? (primaryTracked.display_name || planetLabel(primaryTracked.true_label, summary)) : "planet");
+    const bodySelect = el("how-body-select");
+    if (bodySelect) {
+      if (!howSamples.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = connected ? "No drawing samples available" : "Connect to choose a drawing";
+        bodySelect.replaceChildren(opt);
+        bodySelect.disabled = true;
+      } else {
+        bodySelect.replaceChildren(...howSamples.map((item) => {
+          const opt = document.createElement("option");
+          opt.value = item.sample_id;
+          opt.textContent = item.display_name || planetLabel(item.label, summary);
+          return opt;
+        }));
+        if (!selectedHowSampleId || !howSamples.some((s) => s.sample_id === selectedHowSampleId)) {
+          selectedHowSampleId = howSamples[0].sample_id;
+        }
+        bodySelect.value = selectedHowSampleId;
+        bodySelect.disabled = false;
+      }
+    }
 
-    // Pick matching prediction from latest epoch for Step 5 if available
+    const chosenHow = howSamples.find((s) => s.sample_id === selectedHowSampleId) || howSamples[0] || null;
+    const primaryAug = augList[0] || null;
+    const origThumb = chosenHow?.original_thumb || primaryAug?.origThumb || null;
+    const cleanedThumb = chosenHow?.cleaned_thumb || null;
+    const input224Thumb = chosenHow?.input_224_thumb || null;
+    const augThumbs = Array.isArray(chosenHow?.augmented_thumbs) ? chosenHow.augmented_thumbs : [];
+    const variant0Thumb = augThumbs[0]?.thumbnail || primaryAug?.variants?.[0]?.thumbnail || null;
+    const sampleTitle = chosenHow?.display_name
+      || (chosenHow ? planetLabel(chosenHow.label, summary) : (primaryAug?.title || "Solar System body"));
+
+    // Match Step 5 prediction strictly to the exact same drawing (sample_id)
     const latestEp = latestEpochForRun(currentRun);
     let step5Pred = null;
-    if (latestEp && Array.isArray(latestEp.sample_predictions) && latestEp.sample_predictions.length) {
-      if (primaryAug?.label) {
-        const matchSample = tracked.find((s) => s.true_label === primaryAug.label);
-        if (matchSample) {
-          step5Pred = latestEp.sample_predictions.find((p) => p.sample_id === matchSample.sample_id) || null;
-        }
-      }
-      if (!step5Pred) {
-        step5Pred = latestEp.sample_predictions[0] || null;
-      }
+    if (chosenHow && latestEp && Array.isArray(latestEp.sample_predictions)) {
+      step5Pred = latestEp.sample_predictions.find((p) => p.sample_id === chosenHow.sample_id) || null;
     }
 
     const stepDefs = [
       {
         heading: "1. Original",
         buildFrame: () => buildHowStepImageFrame(origThumb, `Original student drawing of ${sampleTitle}`),
-        desc: "A student's planet drawing is scanned from paper.",
+        desc: "Raw drawing photo rotated upright.",
       },
       {
-        heading: "2. Orientation fixed",
-        buildFrame: () => buildHowStepImageFrame(origThumb, `Orientation-fixed drawing of ${sampleTitle}`),
-        desc: "Sideways photos are rotated upright and converted to consistent colors.",
+        heading: "2. Cleaned",
+        buildFrame: () => buildHowStepImageFrame(cleanedThumb, `Cleaned drawing of ${sampleTitle}`),
+        desc: "Paper lighting balanced and drawing centered.",
       },
       {
-        heading: "3. Resized to 224x224",
+        heading: "3. Standard 224x224 input",
         buildFrame: () => buildHowStepImageFrame(
-          origThumb,
+          input224Thumb,
           `Drawing of ${sampleTitle} resized to 224 by 224 pixels`,
           "how-step-frame-grid"
         ),
-        desc: "Every drawing is fitted into the same 224 by 224 square.",
+        desc: "Resized into the exact 224 by 224 square the AI reads.",
       },
       {
-        heading: "4. Practice variation",
+        heading: "4. Training variation",
         buildFrame: () => buildHowStepImageFrame(
           variant0Thumb,
-          `Practice variation of ${sampleTitle}`
+          `Training variation of ${sampleTitle}`
         ),
-        desc: "During training, the AI practices on gently tilted and zoomed copies.",
+        desc: augThumbs[0]?.caption || "Gently tilted or zoomed copy used during training.",
       },
       {
-        heading: "5. Prediction",
+        heading: "5. AI guess",
         buildFrame: () => {
           const top3 = Array.isArray(step5Pred?.top3) ? step5Pred.top3.slice(0, 3) : [];
           if (!top3.length) {
-            return buildHowStepImageFrame(origThumb, `Prediction step for ${sampleTitle}`, "how-step-frame-pred");
+            const frame = document.createElement("div");
+            frame.className = "how-step-frame how-step-frame-pred";
+            const msg = document.createElement("span");
+            msg.className = "how-step-placeholder muted small";
+            msg.textContent = connected
+              ? "Run or select a training run to see AI guesses for this exact drawing."
+              : "Connect and select a run to see AI guesses.";
+            frame.append(msg);
+            return frame;
           }
           const frame = document.createElement("div");
           frame.className = "how-step-frame how-step-frame-pred";
@@ -1642,7 +1823,7 @@
           frame.append(ul);
           return frame;
         },
-        desc: "The AI scores every planet and picks its highest-confidence guess.",
+        desc: "The AI scores every Solar System body and picks its highest match score.",
       },
     ];
 
@@ -1667,28 +1848,28 @@
       }));
     }
 
-    // Practice variations section: show ONE drawing's unique variations ONCE without repeated captions
+    // Practice variations section: show the chosen drawing's variations
     const augSection = el("how-aug-section");
     const augEmpty = el("aug-empty");
     const showcase = el("augmentation-showcase");
     if (!showcase) return;
 
-    if (!primaryAug || !primaryAug.variants.length) {
+    const rawVariants = augThumbs.length ? augThumbs : (primaryAug?.variants || []);
+    if (!rawVariants.length) {
       if (augSection) augSection.hidden = false;
       if (augEmpty) {
         augEmpty.hidden = false;
         augEmpty.textContent = connected
-          ? "No additional practice variations are available for this dataset."
-          : "Connect to view practice variations from your dataset.";
+          ? "No additional training variations are available for this dataset."
+          : "Connect to view training variations from your dataset.";
       }
       showcase.hidden = true;
       showcase.replaceChildren();
       return;
     }
 
-    // Deduplicate captions so no variation caption is ever repeated
     const seenCaptions = new Set();
-    const uniqueVariants = primaryAug.variants.filter((v) => {
+    const uniqueVariants = rawVariants.filter((v) => {
       const key = String(v.caption || "").trim().toLowerCase();
       if (!key || seenCaptions.has(key)) return false;
       seenCaptions.add(key);
@@ -1703,7 +1884,7 @@
 
     const heading = document.createElement("div");
     heading.className = "aug-row-title";
-    heading.textContent = `${primaryAug.title} · Practice variations`;
+    heading.textContent = `${sampleTitle} · Training variations`;
 
     const frames = document.createElement("div");
     frames.className = "aug-frames";
@@ -1712,7 +1893,7 @@
       const item = document.createElement("div");
       item.className = "aug-frame-item";
       const img = document.createElement("img");
-      img.alt = `${primaryAug.title}: ${variant.caption}`;
+      img.alt = `${sampleTitle}: ${variant.caption}`;
       const src = thumbSrc(variant.thumbnail);
       if (src) img.src = src;
       const cap = document.createElement("span");
@@ -1824,20 +2005,37 @@
         .filter((p) => Number.isFinite(p.y));
       if (!pts.length) continue;
 
+      ctx.save();
       ctx.strokeStyle = series.color;
       ctx.lineWidth = 2.4;
+      if (Array.isArray(series.dash) && typeof ctx.setLineDash === "function") {
+        ctx.setLineDash(series.dash);
+      }
       ctx.beginPath();
       pts.forEach((p, idx) => {
         if (idx === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
       });
       ctx.stroke();
+      ctx.restore();
 
+      const marker = series.marker || "circle";
       for (const p of pts) {
         ctx.fillStyle = series.color;
+        const r = p.ep.is_best && series.highlightBest ? 5 : 3.2;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.ep.is_best && series.highlightBest ? 5 : 3.2, 0, Math.PI * 2);
-        ctx.fill();
+        if (marker === "square") {
+          ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+        } else if (marker === "triangle") {
+          ctx.moveTo(p.x, p.y - r - 1);
+          ctx.lineTo(p.x + r + 1, p.y + r);
+          ctx.lineTo(p.x - r - 1, p.y + r);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
         if (p.ep.is_best && series.highlightBest) {
           ctx.strokeStyle = bg;
           ctx.lineWidth = 1.6;
@@ -1870,8 +2068,8 @@
       yFormat: (v) => v.toFixed(2),
       emptyText: "Loss telemetry appears after epoch 1.",
       series: [
-        { color: trainColor, getValue: (ep) => ep.train_loss },
-        { color: valLossColor, getValue: (ep) => ep.val_loss },
+        { color: trainColor, dash: [], marker: "circle", getValue: (ep) => ep.train_loss },
+        { color: valLossColor, dash: [6, 4], marker: "square", getValue: (ep) => ep.val_loss },
       ],
     });
 
@@ -1884,9 +2082,9 @@
       yFormat: (v) => `${Math.round(v * 100)}%`,
       emptyText: "Accuracy & F1 telemetry appears after epoch 1.",
       series: [
-        { color: trainColor, getValue: (ep) => ep.train_accuracy },
-        { color: valAccColor, getValue: (ep) => ep.val_accuracy, highlightBest: true },
-        { color: f1Color, getValue: (ep) => ep.val_macro_f1 },
+        { color: trainColor, dash: [6, 4], marker: "square", getValue: (ep) => ep.train_accuracy },
+        { color: valAccColor, dash: [], marker: "circle", highlightBest: true, getValue: (ep) => ep.val_accuracy },
+        { color: f1Color, dash: [2, 3], marker: "triangle", getValue: (ep) => ep.val_macro_f1 },
       ],
     });
 
@@ -1929,7 +2127,7 @@
     for (const cls of classes) {
       const th = document.createElement("th");
       const name = planetLabel(cls, summary);
-      th.textContent = name.slice(0, 4);
+      th.textContent = (cls === "sun" || cls === "the_sun" || name === "The Sun") ? "Sun" : name.slice(0, 4);
       th.title = name;
       headRow.append(th);
     }
@@ -1989,7 +2187,7 @@
   function renderDeveloperTablesAndDetails() {
     const run = currentRun;
     const summary = getSummary(run);
-    const evalData = run?.latest_evaluation || null;
+    const evalData = run?.best_evaluation || run?.latest_evaluation || null;
 
     renderConfusionMatrix(evalData, summary);
 
@@ -2011,10 +2209,12 @@
           c1.textContent = formatPct(row.threshold, 0);
           const c2 = document.createElement("td");
           c2.className = "num";
-          c2.textContent = formatPct(row.accepted_fraction, 1);
+          c2.textContent = (typeof row.accepted_count === "number" && typeof row.total_count === "number")
+            ? `${row.accepted_count} of ${row.total_count} (${formatPct(row.accepted_fraction, 0)})`
+            : formatPct(row.accepted_fraction, 1);
           const c3 = document.createElement("td");
           c3.className = "num";
-          c3.textContent = formatPct(row.accepted_accuracy, 1);
+          c3.textContent = row.accepted_accuracy == null ? "N/A" : formatPct(row.accepted_accuracy, 1);
           tr.append(c1, c2, c3);
           return tr;
         }));
@@ -2027,7 +2227,7 @@
       if (!pcRows.length) {
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = 6;
+        td.colSpan = 5;
         td.className = "empty-cell";
         td.textContent = "Per-class metrics appear once validation metrics are available.";
         tr.append(td);
@@ -2038,7 +2238,6 @@
           const cells = [
             { text: row.display_name || planetLabel(row.label, summary), num: false },
             { text: String(row.support ?? 0), num: true },
-            { text: formatPct(row.accuracy), num: true },
             { text: formatPct(row.precision), num: true },
             { text: formatPct(row.recall), num: true },
             { text: formatPct(row.f1), num: true },
@@ -2055,7 +2254,15 @@
     }
 
     const mistakes = Array.isArray(evalData?.misclassified_samples) ? evalData.misclassified_samples : [];
-    text("misclassified-count", `${mistakes.length} ${mistakes.length === 1 ? "mistake" : "mistakes"}`);
+    const totalMistakes = typeof evalData?.total_misclassified === "number"
+      ? evalData.total_misclassified
+      : mistakes.length;
+    text(
+      "misclassified-count",
+      totalMistakes > mistakes.length
+        ? `${totalMistakes} mistakes (showing ${mistakes.length})`
+        : `${totalMistakes} ${totalMistakes === 1 ? "mistake" : "mistakes"}`
+    );
     const misGrid = el("misclassified-grid");
     const misEmpty = el("misclassified-empty");
     if (misGrid && misEmpty) {
@@ -2152,8 +2359,9 @@
   }
 
   function scheduleChartRedraw() {
-    if (activeTab !== "training") return;
+    if (activeTab !== "training" || (typeof document !== "undefined" && document.hidden)) return;
     requestAnimationFrame(() => {
+      if (activeTab !== "training" || (typeof document !== "undefined" && document.hidden)) return;
       if (audience === "developer") {
         renderDeveloperCharts();
         renderDeveloperDatasetCanvas();
@@ -2287,7 +2495,10 @@
           }
         }
       }
-      if (connected && capturedGen === sessionGen) renderAll();
+      if (connected && capturedGen === sessionGen) {
+        if (activeTab === "training" || transitioned) renderAll();
+        else renderVerdictCard();
+      }
     } catch (_err) {
       // Background polling avoids noisy notice overrides; 401 is handled by bridge.request
     } finally {
@@ -2402,16 +2613,51 @@
     });
   }
 
+  const backboneControl = el("train-backbone");
+  if (backboneControl) {
+    backboneControl.addEventListener("change", updateControls);
+  }
+  const pretrainedControl = el("train-pretrained");
+  if (pretrainedControl) {
+    pretrainedControl.addEventListener("change", updateControls);
+  }
+
+  const epochsControl = el("train-epochs");
+  if (epochsControl) {
+    epochsControl.addEventListener("input", () => {
+      syncEpochPresetButtons(epochsControl.value);
+    });
+  }
+  for (const preset of EPOCH_PRESETS) {
+    const presetBtn = el(`preset-epochs-${preset}`);
+    if (presetBtn) {
+      presetBtn.addEventListener("click", () => {
+        if (epochsControl) epochsControl.value = String(preset);
+        syncEpochPresetButtons(preset);
+      });
+    }
+  }
+
+  const howBodySelect = el("how-body-select");
+  if (howBodySelect) {
+    howBodySelect.addEventListener("change", () => {
+      selectedHowSampleId = howBodySelect.value;
+      renderPreprocessingAndAugmentations();
+    });
+  }
+
   const startForm = el("train-start-form");
   if (startForm) {
     startForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (!connected || !bridge || startingOrStopping) return;
-      const epochs = Math.max(1, Math.min(30, parseInt(el("train-epochs").value, 10) || 10));
+      const epochs = Math.max(1, Math.min(100, parseInt(el("train-epochs").value, 10) || 20));
       const warmup = Math.max(0, Math.min(epochs, parseInt(el("train-warmup").value, 10) || 0));
-      const batchSize = Math.max(2, Math.min(64, parseInt(el("train-batch-size").value, 10) || 16));
+      const batchSize = Math.max(2, Math.min(64, parseInt(el("train-batch-size").value, 10) || 8));
       const seed = parseInt(el("train-seed").value, 10);
       const pretrainedCb = el("train-pretrained");
+      const earlyCb = el("train-early-stopping");
+      const earlyPatience = Math.max(1, Math.min(50, parseInt(el("train-early-patience")?.value, 10) || 6));
       const payload = {
         mode: el("train-mode").value === "real" ? "real" : "demo",
         epochs,
@@ -2420,6 +2666,8 @@
         backbone: el("train-backbone").value || "mobilenet_v3_small",
         seed: Number.isFinite(seed) ? seed : 42,
         pretrained: pretrainedCb ? Boolean(pretrainedCb.checked) : true,
+        early_stopping: earlyCb ? Boolean(earlyCb.checked) : true,
+        early_stopping_patience: earlyPatience,
       };
 
       startingOrStopping = true;
@@ -2547,7 +2795,7 @@
       renderClassroomAccuracyChart();
       playTimer = setInterval(() => {
         const total = currentRun?.epochs?.length || 0;
-        if (total < 2 || prefersReducedMotion()) {
+        if ((typeof document !== "undefined" && document.hidden) || activeTab !== "training" || total < 2 || prefersReducedMotion()) {
           stopPlayback();
           return;
         }
@@ -2560,9 +2808,54 @@
     });
   }
 
+  document.addEventListener("visibilitychange", () => {
+    if (typeof document !== "undefined" && document.hidden) {
+      stopPolling();
+      stopPlayback();
+      return;
+    }
+    if (!connected) return;
+    if (activeTab === "training") {
+      scheduleChartRedraw();
+      if (!datasetInfo) loadInitial(sessionGen);
+      else pollTick(sessionGen);
+    } else if (activeTab === "how") {
+      if (!datasetInfo) loadInitial(sessionGen);
+      else schedulePoll();
+    } else if (statusInfo && statusInfo.state === "running") {
+      pollTick(sessionGen);
+    }
+  });
+
   window.addEventListener("resize", scheduleChartRedraw);
 
   window.SolariaTraining = {
+    canExportSelectedRun() {
+      return Boolean(connected && bridge && currentRun && currentRun.mode === "real" && currentRun.state === "completed");
+    },
+    async exportSelectedRun() {
+      if (!connected || !bridge || !currentRun || currentRun.mode !== "real" || currentRun.state !== "completed") {
+        return null;
+      }
+      try {
+        const res = await bridge.request(`/v1/training/runs/${encodeURIComponent(currentRun.run_id)}/export`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (window.SolariaDashboard && typeof window.SolariaDashboard.showExportResult === "function") {
+          window.SolariaDashboard.showExportResult(res);
+        }
+        if (window.SolariaDashboard && typeof window.SolariaDashboard.refreshHealth === "function") {
+          await window.SolariaDashboard.refreshHealth();
+        }
+        bridge.notify("Exported classroom model. Restart SolariaAI before class to load it.", "success");
+        return res;
+      } catch (error) {
+        bridge.notify(error.message || "Could not export selected run.", "error");
+        return null;
+      }
+    },
     onConnect(nextBridge) {
       sessionGen++;
       stopPolling();
@@ -2577,6 +2870,7 @@
       currentRun = null;
       lastApiError = "";
       selectedSampleId = "";
+      selectedHowSampleId = "";
       scrubEpoch = 1;
       followLive = true;
       setSettingsOpen(false);
@@ -2599,6 +2893,7 @@
       currentRun = null;
       lastApiError = "";
       selectedSampleId = "";
+      selectedHowSampleId = "";
       scrubEpoch = 1;
       followLive = true;
       setSettingsOpen(false);
@@ -2607,10 +2902,17 @@
       renderAll();
     },
     onTabChange(tabName) {
-      if (tabName === "training" || tabName === "how") {
+      if (tabName === "training" || tabName === "how" || tabName === "readiness") {
         activeTab = tabName;
       } else {
         activeTab = "scans";
+      }
+      if (activeTab !== "training") {
+        stopPlayback();
+      }
+      if (typeof document !== "undefined" && document.hidden) {
+        stopPolling();
+        return;
       }
       if (activeTab === "training") {
         scheduleChartRedraw();
@@ -2618,12 +2920,16 @@
           if (!datasetInfo) loadInitial(sessionGen);
           else pollTick(sessionGen);
         }
-      } else if (activeTab === "how") {
+      } else if (activeTab === "how" || activeTab === "readiness") {
         if (connected && !datasetInfo) {
           loadInitial(sessionGen);
         } else {
           renderPreprocessingAndAugmentations();
+          updateControls();
+          schedulePoll();
         }
+      } else {
+        schedulePoll();
       }
     },
   };

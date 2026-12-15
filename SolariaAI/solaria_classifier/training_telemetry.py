@@ -29,6 +29,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from .classes import CLASS_IDS, display_name, is_valid_class
 from .config import SPLIT_RATIOS, TrainConfig
+from .writer_eval import wilson_ci
 
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SUPPORTED_BACKBONES: tuple[str, ...] = (
@@ -37,6 +38,12 @@ SUPPORTED_BACKBONES: tuple[str, ...] = (
     "resnet18",
     "efficientnet_b0",
 )
+BACKBONE_WEIGHT_PREFIXES: dict[str, tuple[str, ...]] = {
+    "mobilenet_v3_small": ("mobilenet_v3_small-",),
+    "mobilenet_v3_large": ("mobilenet_v3_large-",),
+    "resnet18": ("resnet18-",),
+    "efficientnet_b0": ("efficientnet_b0_", "efficientnet_b0-"),
+}
 CLASS_FOLDER_ALIASES: dict[str, str] = {"the_sun": "sun"}
 SUPPORTED_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
     {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
@@ -137,6 +144,51 @@ def is_torch_available() -> bool:
     return (
         importlib.util.find_spec("torch") is not None
         and importlib.util.find_spec("torchvision") is not None
+    )
+
+
+def resolve_torch_checkpoints_dir(cache_dir: str | Path | None = None) -> Path:
+    """Resolve the local torchvision checkpoint cache directory without importing torch."""
+    if cache_dir is not None:
+        return Path(cache_dir)
+    torch_home = os.environ.get("TORCH_HOME", "").strip()
+    if torch_home:
+        return Path(torch_home) / "hub" / "checkpoints"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg_cache:
+        return Path(xdg_cache) / "torch" / "hub" / "checkpoints"
+    return Path.home() / ".cache" / "torch" / "hub" / "checkpoints"
+
+
+def check_cached_backbones(cache_dir: str | Path | None = None) -> dict[str, bool]:
+    """Return whether each supported backbone has cached ImageNet weights locally."""
+    checkpoints_dir = resolve_torch_checkpoints_dir(cache_dir)
+    cached_files: list[str] = []
+    if checkpoints_dir.is_dir():
+        try:
+            cached_files = [
+                p.name
+                for p in checkpoints_dir.iterdir()
+                if p.is_file() and p.suffix == ".pth" and p.stat().st_size > 0
+            ]
+        except OSError:
+            cached_files = []
+    return {
+        backbone: any(
+            name.startswith(prefixes) for name in cached_files
+        )
+        for backbone, prefixes in BACKBONE_WEIGHT_PREFIXES.items()
+    }
+
+
+def uncached_backbone_warning(backbone: str, cached_backbones: dict[str, bool]) -> str | None:
+    """Return a plain warning if a backbone's pretrained weights are not cached locally."""
+    if cached_backbones.get(backbone, False):
+        return None
+    return (
+        f"Pretrained weights for {backbone} are not cached on this PC. "
+        "Offline training will start from random weights unless cached first with "
+        "'solaria-classifier cache-weights'."
     )
 
 
@@ -358,34 +410,125 @@ def _canonical_class_order(present_labels: set[str]) -> list[str]:
     return ordered + extras
 
 
-def _split_flat_class_files(
-    files: list[Path], label: str, seed: int
-) -> tuple[list[Path], list[Path], list[Path]]:
-    ordered = sorted(files, key=lambda p: p.name.lower())
-    rng = random.Random(f"{seed}:{label}")
-    rng.shuffle(ordered)
-    total = len(ordered)
+def _file_content_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _load_split_manifest(manifest_path: Path | None) -> dict[str, str]:
+    if manifest_path is None or not manifest_path.is_file():
+        return {}
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    assignments = raw.get("assignments")
+    if not isinstance(assignments, dict):
+        return {}
+    valid = {"train", "val", "test"}
+    return {
+        str(digest): str(split)
+        for digest, split in assignments.items()
+        if isinstance(digest, str) and split in valid
+    }
+
+
+def _save_split_manifest(manifest_path: Path | None, assignments: dict[str, str]) -> bool:
+    if manifest_path is None:
+        return False
+    payload = {
+        "schema_version": "split_manifest_v1",
+        "assignments": dict(sorted(assignments.items())),
+    }
+    try:
+        atomic_write_json(manifest_path, payload)
+        return True
+    except OSError:
+        return False
+
+
+def _target_split_counts(total: int) -> tuple[int, int, int]:
     if total == 0:
-        return [], [], []
+        return 0, 0, 0
     if total == 1:
-        return ordered, [], []
+        return 1, 0, 0
     if total == 2:
-        return ordered[:1], ordered[1:], []
+        return 1, 1, 0
     test_n = max(1, round(total * SPLIT_RATIOS["test"]))
     val_n = max(1, round(total * SPLIT_RATIOS["val"]))
     if val_n + test_n >= total:
         val_n = max(1, total - 2)
         test_n = max(1, total - 1 - val_n)
     train_n = total - val_n - test_n
-    return (
-        ordered[:train_n],
-        ordered[train_n : train_n + val_n],
-        ordered[train_n + val_n :],
-    )
+    return train_n, val_n, test_n
+
+
+def _split_flat_class_files(
+    files: list[Path],
+    label: str,
+    seed: int,
+    *,
+    manifest_assignments: dict[str, str] | None = None,
+) -> tuple[list[Path], list[Path], list[Path]]:
+    ordered = sorted(files, key=lambda p: p.name.lower())
+    total = len(ordered)
+    if total == 0:
+        return [], [], []
+
+    file_hashes: list[tuple[Path, str]] = [(p, _file_content_sha256(p)) for p in ordered]
+    pinned: dict[str, list[Path]] = {"train": [], "val": [], "test": []}
+    unassigned: list[tuple[Path, str]] = []
+
+    if manifest_assignments is not None:
+        for path, digest in file_hashes:
+            existing = manifest_assignments.get(digest)
+            if existing in pinned:
+                pinned[existing].append(path)
+            else:
+                unassigned.append((path, digest))
+    else:
+        unassigned = file_hashes
+
+    if unassigned:
+        # Sort unassigned files deterministically by content hash + seed + class label.
+        def _sort_key(item: tuple[Path, str]) -> tuple[str, str]:
+            path, digest = item
+            ranked = hashlib.sha256(f"{seed}:{label}:{digest}".encode()).hexdigest()
+            return ranked, path.name.lower()
+
+        unassigned_sorted = sorted(unassigned, key=_sort_key)
+        target_train, target_val, target_test = _target_split_counts(total)
+        needs = {
+            "train": max(0, target_train - len(pinned["train"])),
+            "val": max(0, target_val - len(pinned["val"])),
+            "test": max(0, target_test - len(pinned["test"])),
+        }
+        for path, digest in unassigned_sorted:
+            if needs["train"] > 0:
+                chosen = "train"
+                needs["train"] -= 1
+            elif needs["val"] > 0:
+                chosen = "val"
+                needs["val"] -= 1
+            elif needs["test"] > 0:
+                chosen = "test"
+                needs["test"] -= 1
+            else:
+                bucket_hex = hashlib.sha256(
+                    f"{seed}:{label}:{digest}".encode()
+                ).hexdigest()[:8]
+                bucket = int(bucket_hex, 16) % 100
+                chosen = "train" if bucket < 70 else ("val" if bucket < 90 else "test")
+            pinned[chosen].append(path)
+            if manifest_assignments is not None:
+                manifest_assignments[digest] = chosen
+
+    return pinned["train"], pinned["val"], pinned["test"]
 
 
 def _sample_id_for(label: str, split: str, idx: int, source_key: str) -> str:
-    digest = hashlib.sha1(f"{label}:{split}:{idx}:{source_key}".encode("utf-8")).hexdigest()[:6]
+    digest = hashlib.sha1(f"{label}:{split}:{idx}:{source_key}".encode()).hexdigest()[:6]
     return f"{label}_{split}_{idx}_{digest}"
 
 
@@ -420,7 +563,7 @@ def _build_augmentation_examples(
 
         scale_hi = float(scale_jitter[1]) if len(scale_jitter) == 2 else 1.15
         zoom_factor = max(1.08, min(1.25, scale_hi))
-        zoom_dim = max(96, int(round(96 * zoom_factor)))
+        zoom_dim = max(96, round(96 * zoom_factor))
         zoomed_full = base_padded.resize((zoom_dim, zoom_dim), Image.Resampling.BILINEAR)
         left = (zoom_dim - 96) // 2
         top = (zoom_dim - 96) // 2
@@ -440,7 +583,7 @@ def _build_augmentation_examples(
                     {
                         "name": "Tilted",
                         "caption": (
-                            f"Rotated {int(round(angle))} deg so tilted drawings stay recognizable."
+                            f"Rotated {round(angle)} deg so tilted drawings stay recognizable."
                         ),
                         "thumbnail": encode_thumbnail(tilted),
                     },
@@ -458,6 +601,80 @@ def _build_augmentation_examples(
             }
         )
     return examples
+
+
+def _build_how_it_works_samples(
+    records_by_split: dict[str, list[DatasetRecord]],
+    classes: list[str],
+    *,
+    rotation: float = 12.0,
+    scale_jitter: tuple[float, float] = (0.85, 1.15),
+    grayscale: bool = False,
+    seed: int = 42,
+) -> list[dict[str, object]]:
+    """Build real per-step before/after thumbnails for one drawing per class (up to 10)."""
+    val_by_class: dict[str, list[DatasetRecord]] = defaultdict(list)
+    for rec in records_by_split.get("val", []):
+        val_by_class[rec.label].append(rec)
+    train_by_class: dict[str, list[DatasetRecord]] = defaultdict(list)
+    for rec in records_by_split.get("train", []):
+        train_by_class[rec.label].append(rec)
+
+    rng = random.Random(f"tracked:{seed}")
+    angle = max(6.0, min(18.0, float(rotation) or 12.0))
+    scale_hi = float(scale_jitter[1]) if len(scale_jitter) == 2 else 1.15
+    zoom_factor = max(1.08, min(1.25, scale_hi))
+    samples: list[dict[str, object]] = []
+
+    for label in classes[:10]:
+        val_candidates = list(val_by_class.get(label, []))
+        if val_candidates:
+            rng.shuffle(val_candidates)
+            chosen = val_candidates[0]
+        else:
+            train_candidates = list(train_by_class.get(label, []))
+            if not train_candidates:
+                continue
+            chosen = train_candidates[0]
+
+        original_img = load_record_image(chosen)
+        cleaned_img = _clean_for_training(original_img, max_dim=512)
+        input_224 = cleaned_img.resize((224, 224), Image.Resampling.BILINEAR)
+        if grayscale:
+            input_224 = input_224.convert("L").convert("RGB")
+
+        tilted = input_224.rotate(
+            angle, resample=Image.Resampling.BILINEAR, fillcolor=(245, 245, 245)
+        )
+        zoom_dim = max(224, round(224 * zoom_factor))
+        zoomed_full = input_224.resize((zoom_dim, zoom_dim), Image.Resampling.BILINEAR)
+        left = (zoom_dim - 224) // 2
+        top = (zoom_dim - 224) // 2
+        zoomed = zoomed_full.crop((left, top, left + 224, top + 224))
+
+        samples.append(
+            {
+                "sample_id": chosen.sample_id,
+                "label": label,
+                "display_name": display_name(label),
+                "original_thumb": encode_thumbnail(original_img),
+                "cleaned_thumb": encode_thumbnail(cleaned_img),
+                "input_224_thumb": encode_thumbnail(input_224),
+                "augmented_thumbs": [
+                    {
+                        "name": "Tilted",
+                        "caption": f"Tilted {round(angle)} deg so angled pages still match.",
+                        "thumbnail": encode_thumbnail(tilted),
+                    },
+                    {
+                        "name": "Zoomed",
+                        "caption": "Zoomed in slightly to handle camera distance changes.",
+                        "thumbnail": encode_thumbnail(zoomed),
+                    },
+                ],
+            }
+        )
+    return samples
 
 
 def _build_dataset_summary(
@@ -534,6 +751,18 @@ def _build_dataset_summary(
         if include_examples
         else []
     )
+    how_it_works = (
+        _build_how_it_works_samples(
+            records_by_split,
+            classes,
+            rotation=rotation,
+            scale_jitter=scale_jitter,
+            grayscale=grayscale,
+            seed=seed,
+        )
+        if include_examples
+        else []
+    )
     return {
         "classes": list(classes),
         "total_images": total_images,
@@ -543,6 +772,7 @@ def _build_dataset_summary(
         "balance_note": balance_note,
         "preprocessing_steps": list(PREPROCESSING_STEPS),
         "augmentation_examples": examples,
+        "how_it_works_samples": how_it_works,
     }
 
 
@@ -567,6 +797,8 @@ def inspect_dataset(
     grayscale: bool = False,
     allow_synthetic_fallback: bool = False,
     include_examples: bool = True,
+    split_manifest_path: str | Path | None = None,
+    persist_split_manifest: bool = False,
 ) -> DatasetInspection:
     """Inspect prepared or flat-folder datasets without mutating disk files."""
     warnings_list: list[str] = []
@@ -637,6 +869,11 @@ def inspect_dataset(
                 )
 
         # Check flat per-class folder layout (e.g. TrainingDataset/)
+        manifest_file = Path(split_manifest_path) if split_manifest_path is not None else None
+        manifest_assignments: dict[str, str] | None = (
+            _load_split_manifest(manifest_file) if manifest_file is not None else None
+        )
+        manifest_before = dict(manifest_assignments) if manifest_assignments is not None else None
         records_by_split = {"train": [], "val": [], "test": []}
         present = set()
         aliased = set()
@@ -655,7 +892,9 @@ def inspect_dataset(
             if not files:
                 continue
             present.add(canonical)
-            tr, va, te = _split_flat_class_files(files, canonical, seed)
+            tr, va, te = _split_flat_class_files(
+                files, canonical, seed, manifest_assignments=manifest_assignments
+            )
             for split_name, split_files in (("train", tr), ("val", va), ("test", te)):
                 for idx, path in enumerate(split_files):
                     records_by_split[split_name].append(
@@ -666,6 +905,13 @@ def inspect_dataset(
                             path=path,
                         )
                     )
+        if (
+            persist_split_manifest
+            and manifest_file is not None
+            and manifest_assignments is not None
+            and manifest_assignments != manifest_before
+        ):
+            _save_split_manifest(manifest_file, manifest_assignments)
         for alias_msg in sorted(aliased):
             warnings_list.append(f"Normalized folder '{alias_msg}' in memory.")
         if records_by_split["train"] and records_by_split["val"]:
@@ -755,11 +1001,47 @@ def inspect_dataset(
     )
 
 
+def _clean_for_training(img: Image.Image, *, max_dim: int = 512) -> Image.Image:
+    """Match live 640x480 webcam + clean_image lighting before saving training PNGs."""
+    try:
+        import cv2
+
+        from solaria_vision.clean import CleaningConfig, _normalize_lighting, clean_image
+    except ImportError:
+        out = img.copy()
+        if max_dim > 0 and max(out.size) > max_dim:
+            out.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        return out
+
+    w, h = img.size
+    scale = min(1.0, min(640.0 / max(w, 1), 480.0 / max(h, 1)))
+    bgr = cv2.cvtColor(np.asarray(img, dtype=np.uint8), cv2.COLOR_RGB2BGR)
+    if scale < 1.0:
+        bgr = cv2.resize(
+            bgr,
+            (max(1, int(w * scale)), max(1, int(h * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
+    output_size = min(512, max_dim) if max_dim > 0 else 512
+    cleaned = clean_image(bgr, CleaningConfig(output_size=output_size))
+    if cleaned.quality.passed and cleaned.image is not None:
+        return Image.fromarray(cv2.cvtColor(cleaned.image, cv2.COLOR_BGR2RGB))
+
+    # Non-fatal fallback for training samples that trip a live quality gate: keep aspect ratio
+    # and apply the same lighting normalization so paper brightness still matches live scans.
+    normalized = _normalize_lighting(bgr)
+    out = Image.fromarray(cv2.cvtColor(normalized, cv2.COLOR_BGR2RGB))
+    if max_dim > 0 and max(out.size) > max_dim:
+        out.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    return out
+
+
 def materialize_split_dir(
     inspection: DatasetInspection,
     target_dir: Path,
     *,
     max_dim: int = 512,
+    apply_cleaning: bool = True,
 ) -> Path:
     """Write normalized train/val/test PNG copies into a temporary directory."""
     for split, records in inspection.records_by_split.items():
@@ -768,7 +1050,9 @@ def materialize_split_dir(
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / f"{idx:04d}_{rec.sample_id}.png"
             img = load_record_image(rec)
-            if max_dim > 0 and max(img.size) > max_dim:
+            if apply_cleaning:
+                img = _clean_for_training(img, max_dim=max_dim)
+            elif max_dim > 0 and max(img.size) > max_dim:
                 img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
             img.save(dest, format="PNG")
     return target_dir
@@ -871,15 +1155,19 @@ def build_evaluation_payload(
     accuracy = float(total_correct / max(total_samples, 1))
     macro_f1 = float(sum(f1_values) / max(len(f1_values), 1))
 
-    coverage_vs_accuracy: list[dict[str, float]] = []
+    coverage_vs_accuracy: list[dict[str, float | int | None]] = []
+    total_count = len(confidences)
     for threshold in (0.5, 0.6, 0.7, 0.8, 0.9):
         accepted_indices = [idx for idx, conf in enumerate(confidences) if float(conf) >= threshold]
-        if not accepted_indices:
+        accepted_count = len(accepted_indices)
+        if accepted_count == 0:
             coverage_vs_accuracy.append(
                 {
                     "threshold": threshold,
+                    "accepted_count": 0,
+                    "total_count": total_count,
                     "accepted_fraction": 0.0,
-                    "accepted_accuracy": 0.0,
+                    "accepted_accuracy": None,
                 }
             )
             continue
@@ -889,11 +1177,14 @@ def build_evaluation_payload(
         coverage_vs_accuracy.append(
             {
                 "threshold": threshold,
-                "accepted_fraction": round(len(accepted_indices) / max(len(confidences), 1), 4),
-                "accepted_accuracy": round(accepted_correct / len(accepted_indices), 4),
+                "accepted_count": accepted_count,
+                "total_count": total_count,
+                "accepted_fraction": round(accepted_count / max(total_count, 1), 4),
+                "accepted_accuracy": round(accepted_correct / accepted_count, 4),
             }
         )
 
+    total_misclassified = sum(1 for t_idx, p_idx in zip(targets, predictions) if t_idx != p_idx)
     misclassified: list[dict[str, object]] = []
     if val_records is not None:
         for idx, (t_idx, p_idx) in enumerate(zip(targets, predictions)):
@@ -930,8 +1221,113 @@ def build_evaluation_payload(
         "confusion_matrix": matrix,
         "per_class": per_class,
         "coverage_vs_accuracy": coverage_vs_accuracy,
+        "total_misclassified": total_misclassified,
         "misclassified_samples": misclassified,
     }
+
+
+def compute_readiness_tier(
+    *,
+    mock: bool,
+    run_id: str | None,
+    train_images: int | None,
+    test_accuracy: float | None,
+    test_count: int | None,
+) -> dict[str, object]:
+    """Compute server-side Decision 8 readiness tier from the unseen test score."""
+    clean_run_id = run_id if isinstance(run_id, str) and run_id else None
+    clean_train = (
+        int(train_images)
+        if type(train_images) is int and train_images >= 0
+        else None
+    )
+    clean_count = (
+        int(test_count)
+        if type(test_count) is int and test_count > 0
+        else None
+    )
+    clean_acc: float | None = None
+    if (
+        not isinstance(test_accuracy, bool)
+        and isinstance(test_accuracy, (int, float))
+        and math.isfinite(float(test_accuracy))
+        and 0.0 <= float(test_accuracy) <= 1.0
+    ):
+        clean_acc = round(float(test_accuracy), 4)
+
+    test_correct: int | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    if clean_acc is not None and clean_count is not None:
+        test_correct = max(0, min(clean_count, round(clean_acc * clean_count)))
+        ci_low, ci_high = wilson_ci(test_correct, clean_count)
+
+    if mock or clean_acc is None or clean_count is None or clean_acc < 0.20:
+        tier = "not_ready"
+        label = "Not ready"
+        guidance = "Use Demo mode or review every scan yourself."
+    elif clean_count >= 50 and clean_acc >= 0.60:
+        tier = "ready"
+        label = "Ready"
+        guidance = "Suggestions are usually right, and you still review every scan."
+    else:
+        tier = "experimental"
+        label = "Experimental"
+        guidance = "Expect to correct many scans."
+
+    return {
+        "mock": bool(mock),
+        "run_id": clean_run_id,
+        "train_images": clean_train,
+        "test_correct": test_correct,
+        "test_count": clean_count,
+        "test_accuracy": clean_acc,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "min_unseen_for_ready": 50,
+        "tier": tier,
+        "label": label,
+        "ready": tier == "ready",
+        "teacher_guidance": guidance,
+    }
+
+
+def readiness_from_run(run_doc: dict[str, object]) -> dict[str, object]:
+    """Derive Decision 8 readiness tier from a training run document."""
+    is_mock = run_doc.get("mode") != "real"
+    run_id = run_doc.get("run_id")
+    train_images: int | None = None
+    summary = run_doc.get("dataset_summary")
+    if isinstance(summary, dict):
+        splits = summary.get("splits")
+        if isinstance(splits, dict) and type(splits.get("train")) is int:
+            train_images = int(splits["train"])
+
+    test_accuracy: float | None = None
+    test_count: int | None = None
+    test_eval = run_doc.get("test_evaluation")
+    if isinstance(test_eval, dict):
+        raw_acc = test_eval.get("accuracy")
+        if not isinstance(raw_acc, bool) and isinstance(raw_acc, (int, float)):
+            test_accuracy = float(raw_acc)
+        if type(test_eval.get("sample_count")) is int:
+            test_count = int(test_eval["sample_count"])
+        elif isinstance(test_eval.get("per_class"), list):
+            support_sum = sum(
+                int(row["support"])
+                for row in test_eval["per_class"]
+                if isinstance(row, dict) and type(row.get("support")) is int
+            )
+            if support_sum > 0:
+                test_count = support_sum
+
+    return compute_readiness_tier(
+        mock=is_mock,
+        run_id=str(run_id) if isinstance(run_id, str) else None,
+        train_images=train_images,
+        test_accuracy=test_accuracy,
+        test_count=test_count,
+    )
 
 
 def build_initial_run_document(
@@ -971,6 +1367,8 @@ def build_initial_run_document(
             "grayscale": bool(config.grayscale),
             "seed": int(config.seed),
             "pretrained": bool(pretrained),
+            "early_stopping": bool(getattr(config, "early_stopping", True)),
+            "early_stopping_patience": int(getattr(config, "early_stopping_patience", 6)),
             "augmentation": {
                 "image_size": config.augmentation.image_size,
                 "rotation": config.augmentation.rotation,
@@ -997,6 +1395,10 @@ def build_initial_run_document(
         "tracked_samples": tracked_samples,
         "epochs": [],
         "best_epoch": None,
+        "early_stopped": False,
+        "stopped_epoch": None,
+        "best_evaluation": None,
+        "test_evaluation": None,
         "latest_evaluation": None,
     }
 
@@ -1089,6 +1491,12 @@ def summarize_run(run_doc: dict[str, object]) -> dict[str, object]:
     env: dict[str, object] = run_doc.get("environment", {})  # type: ignore[assignment]
     best_acc = max((float(ep["val_accuracy"]) for ep in epochs), default=None)
     best_f1 = max((float(ep["val_macro_f1"]) for ep in epochs), default=None)
+    test_eval = run_doc.get("test_evaluation")
+    test_acc = (
+        round(float(test_eval["accuracy"]), 4)
+        if isinstance(test_eval, dict) and test_eval.get("accuracy") is not None
+        else None
+    )
     return {
         "run_id": run_doc["run_id"],
         "mode": run_doc["mode"],
@@ -1100,6 +1508,7 @@ def summarize_run(run_doc: dict[str, object]) -> dict[str, object]:
         "total_epochs": int(config.get("epochs", 0)),
         "best_val_accuracy": round(best_acc, 4) if best_acc is not None else None,
         "best_val_macro_f1": round(best_f1, 4) if best_f1 is not None else None,
+        "test_accuracy": test_acc,
         "created_at": run_doc["created_at"],
         "duration_seconds": round(float(run_doc.get("duration_seconds", 0.0)), 3),
         "model_ready": bool(run_doc.get("model_ready", False)),
@@ -1300,6 +1709,7 @@ def run_demo_training(
                 best_acc = actual_val_acc
                 best_loss = actual_val_loss
                 best_epoch = epoch_num
+                run_doc["best_evaluation"] = eval_payload
 
             epoch_record = {
                 "epoch": epoch_num,
@@ -1339,7 +1749,7 @@ def run_demo_training(
         run_doc["model_ready"] = False
         emit()
         return run_doc
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- record unexpected demo worker error in run telemetry
         run_doc["state"] = "failed"
         run_doc["phase"] = "failed"
         run_doc["phase_explanation"] = PHASE_EXPLANATIONS["failed"]

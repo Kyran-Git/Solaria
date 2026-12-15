@@ -89,25 +89,30 @@ def evaluate(
         per_class_recall[name] = recall
         per_class_f1[name] = f1
     macro_f1 = float(sum(per_class_f1.values()) / max(len(per_class_f1), 1))
-    coverage_vs_accuracy: list[dict[str, float | int]] = []
+    coverage_vs_accuracy: list[dict[str, float | int | None]] = []
+    total_count = len(confidences)
     for threshold in (0.5, 0.6, 0.7, 0.8, 0.9):
-        accepted = [float(conf) >= threshold for conf in confidences]
-        if not any(accepted):
+        accepted_idx = [idx for idx, conf in enumerate(confidences) if float(conf) >= threshold]
+        accepted_count = len(accepted_idx)
+        if accepted_count == 0:
             coverage_vs_accuracy.append(
                 {
                     "threshold": threshold,
+                    "accepted_count": 0,
+                    "total_count": total_count,
                     "accepted_fraction": 0.0,
-                    "accepted_accuracy": 0.0,
+                    "accepted_accuracy": None,
                 }
             )
             continue
-        accepted_idx = [idx for idx, ok in enumerate(accepted) if ok]
         accepted_correct = sum(1 for idx in accepted_idx if predictions[idx] == targets[idx])
         coverage_vs_accuracy.append(
             {
                 "threshold": threshold,
-                "accepted_fraction": float(len(accepted_idx) / len(confidences)),
-                "accepted_accuracy": float(accepted_correct / len(accepted_idx)),
+                "accepted_count": accepted_count,
+                "total_count": total_count,
+                "accepted_fraction": float(accepted_count / max(total_count, 1)),
+                "accepted_accuracy": float(accepted_correct / accepted_count),
             }
         )
     result: dict[str, object] = {

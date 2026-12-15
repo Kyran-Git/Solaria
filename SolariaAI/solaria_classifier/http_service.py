@@ -10,6 +10,7 @@ import secrets
 import signal
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,17 +24,46 @@ from .reviews import ReviewStore
 from .scan_processor import SCENARIOS, ServiceError, process_scan
 from .startup_token import load_token
 from .training_manager import TrainingManager
+from .training_telemetry import compute_readiness_tier, utc_now_iso
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
+LESSON_LOCK_WINDOW_SECONDS = 600.0
+LOOPBACK_HOST_PATTERN = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$")
 WEB_ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/assets/tokens.css": ("tokens.css", "text/css; charset=utf-8"),
     "/assets/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
     "/assets/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/assets/training.css": ("training.css", "text/css; charset=utf-8"),
-    "/assets/training-readability.css": ("training-readability.css", "text/css; charset=utf-8"),
     "/assets/training.js": ("training.js", "text/javascript; charset=utf-8"),
 }
+_FIXED_ROUTES = frozenset(
+    {
+        *WEB_ASSETS,
+        "/v1/health",
+        "/v1/diagnostics",
+        "/v1/classify",
+        "/v1/reviews",
+        "/v1/training/status",
+        "/v1/training/dataset",
+        "/v1/training/runs",
+        "/v1/training/start",
+        "/v1/training/cancel",
+    }
+)
+
+
+def _normalize_route(path: str) -> str:
+    clean = path.split("?", 1)[0]
+    if clean in _FIXED_ROUTES:
+        return clean
+    review_match = re.fullmatch(r"/v1/reviews/[a-f0-9]{32}(/override|/ack)?", clean)
+    if review_match:
+        return f"/v1/reviews/<scan_id>{review_match.group(1) or ''}"
+    run_match = re.fullmatch(r"/v1/training/runs/[A-Za-z0-9_-]{1,64}(/export)?", clean)
+    if run_match:
+        return f"/v1/training/runs/<run_id>{run_match.group(1) or ''}"
+    return "/<unknown>"
 
 
 class ScanRuntime:
@@ -77,11 +107,30 @@ class ScanRuntime:
         self.lock = threading.Lock()
         self.pending = self.active = self.timed_out = 0
         self.closed = False
+        self.started_at = time.monotonic()
+        self.requests_total = 0
+        self.reason_code_counts: dict[str, int] = {}
+        self.recent_errors: deque[dict[str, object]] = deque(maxlen=20)
         self.reviews = ReviewStore(classifier.classes)
         self.training = TrainingManager(data_dir=data_dir, runs_dir=runs_dir)
 
+    def _readiness(self) -> dict[str, object]:
+        fn = getattr(self.classifier, "readiness", None)
+        if callable(fn):
+            return fn()
+        metadata = getattr(self.classifier, "metadata", None)
+        meta = metadata if isinstance(metadata, dict) else {}
+        return compute_readiness_tier(
+            mock=bool(self.classifier.mock),
+            run_id=meta.get("run_id"),
+            train_images=meta.get("train_images"),
+            test_accuracy=meta.get("test_accuracy"),
+            test_count=meta.get("test_count"),
+        )
+
     def health(self) -> dict:
         with self.lock:
+            threshold = self.threshold
             queue = {
                 "pending": self.pending,
                 "in_flight": self.active,
@@ -89,7 +138,7 @@ class ScanRuntime:
                 "workers": self.workers,
                 "timed_out": self.timed_out,
             }
-        return {
+        payload = {
             "api_version": "api_v1",
             "status": "ok",
             "version": __version__,
@@ -98,19 +147,95 @@ class ScanRuntime:
             "model_loaded": not self.classifier.mock,
             "mock": self.classifier.mock,
             "classes": list(self.classifier.classes),
-            "threshold": self.threshold,
-            "thresholds": {"confidence": self.threshold, "quality": asdict(QualityConfig())},
+            "threshold": threshold,
+            "thresholds": {"confidence": threshold, "quality": asdict(QualityConfig())},
             "camera_available": False,
             "queue": queue,
+            "readiness": self._readiness(),
         }
+        metadata = getattr(self.classifier, "metadata", None)
+        if isinstance(metadata, dict) and isinstance(metadata.get("run_id"), str):
+            payload["run_id"] = metadata["run_id"]
+        return payload
+
+    def set_threshold(self, value: object) -> dict:
+        if self.classifier.mock:
+            raise ServiceError(
+                409,
+                "INPUT_INVALID",
+                "Confidence threshold cannot be changed in Demo mode.",
+            )
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or not 0.30 <= float(value) <= 0.90
+        ):
+            raise ServiceError(
+                400,
+                "INPUT_INVALID",
+                "Threshold must be a finite number between 0.30 and 0.90.",
+            )
+        new_threshold = round(float(value), 4)
+        with self.lock:
+            self.threshold = new_threshold
+        return self.health()
+
+    def has_recent_reviews(
+        self, window_seconds: float = LESSON_LOCK_WINDOW_SECONDS, *, non_mock_only: bool = False
+    ) -> bool:
+        now = time.monotonic()
+        with self.reviews.lock:
+            self.reviews._expire()
+            for created, record in self.reviews.records.values():
+                if now - created > window_seconds:
+                    continue
+                if non_mock_only and bool(record["prediction"].get("mock", False)):
+                    continue
+                return True
+        return False
+
+    def is_lesson_active(self) -> bool:
+        with self.lock:
+            if self.active > 0 or self.pending > 0:
+                return True
+        return self.has_recent_reviews(LESSON_LOCK_WINDOW_SECONDS, non_mock_only=True)
+
+    def record_request(self, route: str, status: int, reason_code: str | None = None) -> None:
+        with self.lock:
+            self.requests_total += 1
+            if reason_code:
+                self.reason_code_counts[reason_code] = (
+                    self.reason_code_counts.get(reason_code, 0) + 1
+                )
+                if status >= 400:
+                    self.recent_errors.append(
+                        {
+                            "at": utc_now_iso(),
+                            "route": route,
+                            "status": status,
+                            "reason_code": reason_code,
+                        }
+                    )
+
+    def diagnostics(self) -> dict[str, object]:
+        with self.lock:
+            return {
+                "api_version": "api_v1",
+                "uptime_seconds": round(max(0.0, time.monotonic() - self.started_at), 3),
+                "requests_total": self.requests_total,
+                "reason_code_counts": dict(self.reason_code_counts),
+                "recent_errors": list(self.recent_errors),
+            }
 
     def _work(self, body, request_id, scenario, label, deadline):
         with self.lock:
             self.pending -= 1
             self.active += 1
+            threshold = self.threshold
         try:
             return process_scan(
-                self.classifier, body, request_id, self.threshold, scenario, label, deadline,
+                self.classifier, body, request_id, threshold, scenario, label, deadline,
                 max_image_pixels=self.max_image_pixels,
             )
         finally:
@@ -210,10 +335,39 @@ class ScanHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         if status == 503:
             self.send_header("Retry-After", "1")
         self.end_headers()
         self.wfile.write(data)
+
+    def _validate_host(self) -> None:
+        raw_host = self.headers.get("Host", "").strip().lower()
+        match = LOOPBACK_HOST_PATTERN.fullmatch(raw_host)
+        if not match or (match.group(1) is not None and not 1 <= int(match.group(1)) <= 65535):
+            raise ServiceError(403, "INPUT_INVALID", "Only loopback Host headers are allowed.")
+
+    def _json_body(self, limit: int = 4096, *, allow_empty: bool = False):
+        if allow_empty:
+            if self.headers.get("Transfer-Encoding"):
+                raise ServiceError(400, "INPUT_INVALID", "Chunked HTTP bodies are not supported.")
+            lengths = self.headers.get_all("Content-Length", [])
+            if not lengths:
+                return {}
+            if len(lengths) != 1 or not lengths[0].isdigit():
+                raise ServiceError(411, "INPUT_INVALID", "Supply one Content-Length header.")
+            length = int(lengths[0])
+            if length > limit:
+                raise ServiceError(413, "INPUT_TOO_LARGE", "Request body exceeds the route limit.")
+            if length == 0:
+                return {}
+        if self.headers.get_content_type() != "application/json":
+            raise ServiceError(415, "INPUT_INVALID", "Use Content-Type application/json.")
+        body = self._body(limit)
+        try:
+            return json.loads(body)
+        except (ValueError, UnicodeError):
+            raise ServiceError(400, "INPUT_INVALID", "Supply valid JSON.") from None
 
     def _dispatch(self):
         runtime = self.server.runtime
@@ -222,6 +376,15 @@ class ScanHandler(BaseHTTPRequestHandler):
             raise ServiceError(401, "UNAUTHORIZED", "A valid startup bearer token is required.")
         if self.command == "GET" and self.path == "/v1/health":
             return runtime.health()
+        if self.command == "POST" and self.path == "/v1/settings/threshold":
+            payload = self._json_body()
+            if not isinstance(payload, dict) or set(payload) != {"threshold"}:
+                raise ServiceError(
+                    400, "INPUT_INVALID", "Supply a JSON object with only 'threshold'."
+                )
+            return runtime.set_threshold(payload["threshold"])
+        if self.command == "GET" and self.path == "/v1/diagnostics":
+            return runtime.diagnostics()
         if self.command == "GET" and self.path == "/v1/training/status":
             return runtime.training.status()
         if self.command == "GET" and self.path == "/v1/training/dataset":
@@ -230,41 +393,39 @@ class ScanHandler(BaseHTTPRequestHandler):
             return runtime.training.list_runs()
         if self.command == "GET" and self.path.startswith("/v1/training/runs/"):
             return runtime.training.get_run(self.path[len("/v1/training/runs/") :])
+        if (
+            self.command == "POST"
+            and self.path.startswith("/v1/training/runs/")
+            and self.path.endswith("/export")
+        ):
+            run_id = self.path[len("/v1/training/runs/") : -len("/export")]
+            payload = self._json_body(allow_empty=True)
+            if not isinstance(payload, dict) or payload:
+                raise ServiceError(
+                    400, "INPUT_INVALID", "Export payload must be an empty JSON object."
+                )
+            warning = (
+                "Recent student scans are still in memory. Restarting SolariaAI now will clear "
+                "pending reviews; wait until after class before restarting with the new model."
+                if runtime.has_recent_reviews(LESSON_LOCK_WINDOW_SECONDS)
+                else None
+            )
+            return runtime.training.export_run(run_id, active_lesson_warning=warning)
         if self.command == "POST" and self.path == "/v1/training/start":
-            if self.headers.get_content_type() != "application/json":
-                raise ServiceError(415, "INPUT_INVALID", "Use Content-Type application/json.")
-            body = self._body(4096)
-            try:
-                payload = json.loads(body)
-            except (ValueError, UnicodeError):
-                raise ServiceError(400, "INPUT_INVALID", "Supply valid JSON.") from None
+            payload = self._json_body()
+            if isinstance(payload, dict) and payload.get("mode") == "real" and runtime.is_lesson_active():
+                raise ServiceError(
+                    409,
+                    "TRAINING_UNAVAILABLE",
+                    "Real training is locked while student scans are active. Wait until class ends.",
+                )
             return runtime.training.start(payload)
         if self.command == "POST" and self.path == "/v1/training/cancel":
-            if self.headers.get("Transfer-Encoding"):
-                raise ServiceError(400, "INPUT_INVALID", "Chunked HTTP bodies are not supported.")
-            lengths = self.headers.get_all("Content-Length", [])
-            if lengths:
-                if len(lengths) != 1 or not lengths[0].isdigit():
-                    raise ServiceError(411, "INPUT_INVALID", "Supply one Content-Length header.")
-                length = int(lengths[0])
-                if length > 4096:
-                    raise ServiceError(
-                        413, "INPUT_TOO_LARGE", "Request body exceeds the route limit."
-                    )
-                if length > 0:
-                    if self.headers.get_content_type() != "application/json":
-                        raise ServiceError(
-                            415, "INPUT_INVALID", "Use Content-Type application/json."
-                        )
-                    body = self._body(4096)
-                    try:
-                        payload = json.loads(body)
-                    except (ValueError, UnicodeError):
-                        raise ServiceError(400, "INPUT_INVALID", "Supply valid JSON.") from None
-                    if not isinstance(payload, dict) or payload:
-                        raise ServiceError(
-                            400, "INPUT_INVALID", "Cancel payload must be an empty JSON object."
-                        )
+            payload = self._json_body(allow_empty=True)
+            if not isinstance(payload, dict) or payload:
+                raise ServiceError(
+                    400, "INPUT_INVALID", "Cancel payload must be an empty JSON object."
+                )
             return runtime.training.cancel()
         if self.command == "GET" and self.path == "/v1/reviews":
             return runtime.reviews.feed()
@@ -274,13 +435,7 @@ class ScanHandler(BaseHTTPRequestHandler):
             if self.command == "GET" and action is None:
                 return {"api_version": "api_v1", "review": runtime.reviews.get(scan_id)}
             if self.command == "POST" and action in {"/override", "/ack"}:
-                if self.headers.get_content_type() != "application/json":
-                    raise ServiceError(415, "INPUT_INVALID", "Use Content-Type application/json.")
-                body = self._body(4096)
-                try:
-                    payload = json.loads(body)
-                except (ValueError, UnicodeError):
-                    raise ServiceError(400, "INPUT_INVALID", "Supply valid JSON.") from None
+                payload = self._json_body()
                 return {
                     "api_version": "api_v1",
                     "review": (runtime.reviews.override(scan_id, payload) if action == "/override"
@@ -351,12 +506,20 @@ class ScanHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _handle(self):
+        runtime = self.server.runtime
+        route = _normalize_route(self.path)
         try:
+            self._validate_host()
             if self.command == "GET" and self.path in WEB_ASSETS:
                 self._dashboard()
+                runtime.record_request(route, 200)
                 return
-            self._json(200, self._dispatch())
+            result = self._dispatch()
+            reason = result.get("reason_code") if isinstance(result, dict) else None
+            runtime.record_request(route, 200, reason if isinstance(reason, str) else None)
+            self._json(200, result)
         except ServiceError as exc:
+            runtime.record_request(route, exc.status, exc.code)
             payload = {"api_version": "api_v1", "reason_code": exc.code, "message": exc.message}
             if exc.status == 503:
                 payload["retry_after_ms"] = 1000
@@ -364,6 +527,7 @@ class ScanHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         except Exception:  # noqa: BLE001 -- sanitise failures at the HTTP privacy boundary
+            runtime.record_request(route, 500, "INTERNAL_ERROR")
             self._json(
                 500,
                 {

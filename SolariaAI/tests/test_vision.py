@@ -154,3 +154,19 @@ def test_cleaning_preserves_colour_on_coloured_drawing() -> None:
     assert max_spread >= 120
     gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
     assert float((gray == 255).mean()) <= 0.01
+
+
+def test_laplacian_blur_gate_is_resolution_invariant() -> None:
+    # A crisp drawing scaled to high-res phone dimensions (2400x1800) must pass just like 640x480.
+    base = np.full((480, 640, 3), 238, dtype=np.uint8)
+    cv2.circle(base, (320, 240), 110, (30, 30, 30), 4)
+    cv2.line(base, (220, 240), (420, 240), (40, 40, 40), 3)
+    high_res = cv2.resize(base, (2400, 1800), interpolation=cv2.INTER_LINEAR)
+
+    assert evaluate_quality(base).passed is True
+    assert evaluate_quality(high_res).passed is True
+
+    # Genuinely blurred high-res photo must still fail too_blurry.
+    blurred_high = cv2.GaussianBlur(high_res, (121, 121), 35)
+    res_blur = evaluate_quality(blurred_high)
+    assert res_blur.passed is False and res_blur.reason_code == "too_blurry"

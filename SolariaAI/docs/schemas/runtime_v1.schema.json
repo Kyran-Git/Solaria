@@ -7,7 +7,8 @@
     {"$ref": "#/$defs/classification"},
     {"$ref": "#/$defs/error"},
     {"$ref": "#/$defs/reviewResponse"},
-    {"$ref": "#/$defs/reviewFeed"}
+    {"$ref": "#/$defs/reviewFeed"},
+    {"$ref": "#/$defs/diagnosticsResponse"}
   ],
   "$defs": {
     "probability": {"type": "number", "minimum": 0, "maximum": 1},
@@ -34,7 +35,58 @@
           "capacity": {"type": "integer", "minimum": 0},
           "workers": {"type": "integer", "minimum": 1},
           "timed_out": {"type": "integer", "minimum": 0}
-        }}
+        }},
+        "run_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+        "readiness": {"$ref": "#/$defs/readiness"}
+      }
+    },
+    "readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mock", "run_id", "train_images", "test_correct", "test_count", "test_accuracy", "ci_low", "ci_high", "min_unseen_for_ready", "tier", "label", "ready", "teacher_guidance"],
+      "properties": {
+        "mock": {"type": "boolean"},
+        "run_id": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}]},
+        "train_images": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 0}]},
+        "test_correct": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 0}]},
+        "test_count": {"anyOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+        "test_accuracy": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+        "ci_low": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+        "ci_high": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+        "min_unseen_for_ready": {"const": 50},
+        "tier": {"enum": ["not_ready", "experimental", "ready"]},
+        "label": {"enum": ["Not ready", "Experimental", "Ready"]},
+        "ready": {"type": "boolean"},
+        "teacher_guidance": {"type": "string", "minLength": 1}
+      }
+    },
+    "diagnosticsResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api_version", "uptime_seconds", "requests_total", "reason_code_counts", "recent_errors"],
+      "properties": {
+        "api_version": {"const": "api_v1"},
+        "uptime_seconds": {"type": "number", "minimum": 0},
+        "requests_total": {"type": "integer", "minimum": 0},
+        "reason_code_counts": {
+          "type": "object",
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "recent_errors": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["at", "route", "status", "reason_code"],
+            "properties": {
+              "at": {"type": "string", "format": "date-time"},
+              "route": {"type": "string", "minLength": 1},
+              "status": {"type": "integer", "minimum": 400, "maximum": 599},
+              "reason_code": {"type": "string", "minLength": 1}
+            }
+          }
+        }
       }
     },
     "classification": {

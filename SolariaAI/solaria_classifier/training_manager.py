@@ -7,6 +7,7 @@ lazily inside the dedicated ``solaria-train`` daemon thread.
 from __future__ import annotations
 
 import copy
+import importlib.util
 import json
 import math
 import os
@@ -26,6 +27,8 @@ from .training_telemetry import (
     atomic_write_json,
     build_initial_run_document,
     build_status_from_run,
+    check_cached_backbones,
+    compute_readiness_tier,
     discover_default_data_dir,
     generate_run_id,
     inspect_dataset,
@@ -35,6 +38,7 @@ from .training_telemetry import (
     sanitize_error_message,
     select_tracked_samples,
     summarize_run,
+    uncached_backbone_warning,
     utc_now_iso,
     validate_run_id,
 )
@@ -53,6 +57,8 @@ ALLOWED_START_KEYS: frozenset[str] = frozenset(
         "seed",
         "grayscale",
         "pretrained",
+        "early_stopping",
+        "early_stopping_patience",
         "step_delay_ms",
     }
 )
@@ -83,9 +89,9 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
     if mode not in {"demo", "real"}:
         raise ServiceError(400, "INPUT_INVALID", "Mode must be 'demo' or 'real'.")
 
-    epochs = payload.get("epochs", 10)
-    if type(epochs) is not int or not 1 <= epochs <= 30:
-        raise ServiceError(400, "INPUT_INVALID", "Epochs must be an integer between 1 and 30.")
+    epochs = payload.get("epochs", 20)
+    if type(epochs) is not int or not 1 <= epochs <= 100:
+        raise ServiceError(400, "INPUT_INVALID", "Epochs must be an integer between 1 and 100.")
 
     warmup_epochs = payload.get("warmup_epochs", min(2, epochs))
     if type(warmup_epochs) is not int or not 0 <= warmup_epochs <= epochs:
@@ -147,6 +153,18 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
     if type(pretrained) is not bool:
         raise ServiceError(400, "INPUT_INVALID", "Pretrained must be a boolean.")
 
+    early_stopping = payload.get("early_stopping", True)
+    if type(early_stopping) is not bool:
+        raise ServiceError(400, "INPUT_INVALID", "Early stopping must be a boolean.")
+
+    early_stopping_patience = payload.get("early_stopping_patience", 6)
+    if type(early_stopping_patience) is not int or not 1 <= early_stopping_patience <= 50:
+        raise ServiceError(
+            400,
+            "INPUT_INVALID",
+            "Early stopping patience must be an integer between 1 and 50.",
+        )
+
     step_delay_ms = payload.get("step_delay_ms", 650)
     if type(step_delay_ms) is not int or not 0 <= step_delay_ms <= 2000:
         raise ServiceError(
@@ -164,6 +182,8 @@ def _validate_start_payload(payload: object) -> dict[str, object]:
         "seed": seed,
         "grayscale": grayscale,
         "pretrained": pretrained,
+        "early_stopping": early_stopping,
+        "early_stopping_patience": early_stopping_patience,
         "step_delay_ms": step_delay_ms,
     }
 
@@ -186,6 +206,28 @@ class TrainingManager:
         self._thread: threading.Thread | None = None
         self._cancel_event = threading.Event()
         self._closed = False
+        self._reconcile_orphaned_runs()
+
+    def _reconcile_orphaned_runs(self) -> None:
+        if self.runs_dir is None or not self.runs_dir.is_dir():
+            return
+        try:
+            entries = list(self.runs_dir.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.is_dir() or not RUN_ID_PATTERN.fullmatch(entry.name):
+                continue
+            loaded = self._load_run_from_disk(entry.name)
+            if loaded is None or loaded.get("state") != "running":
+                continue
+            loaded["state"] = "failed"
+            loaded["phase"] = "failed"
+            loaded["phase_explanation"] = PHASE_EXPLANATIONS["failed"]
+            loaded["model_ready"] = False
+            loaded["finished_at"] = utc_now_iso()
+            loaded["error"] = "Interrupted by service restart before completion."
+            self._persist_run(loaded)
 
     def _cache_put(self, run_id: str, run_doc: dict[str, object]) -> None:
         self._runs_cache[run_id] = copy.deepcopy(run_doc)
@@ -233,12 +275,25 @@ class TrainingManager:
             )
             return build_status_from_run(run_doc)
 
+    def _split_manifest_path(self) -> Path | None:
+        if self.runs_dir is None:
+            return None
+        return self.runs_dir / "split_manifest.json"
+
     def dataset_info(self) -> dict[str, object]:
         torch_available = is_torch_available()
+        cached_backbones = check_cached_backbones()
+        cache_warnings = [
+            warning
+            for backbone in SUPPORTED_BACKBONES
+            if (warning := uncached_backbone_warning(backbone, cached_backbones)) is not None
+        ]
         inspection = inspect_dataset(
             self.data_dir,
             allow_synthetic_fallback=False,
             include_examples=True,
+            split_manifest_path=self._split_manifest_path(),
+            persist_split_manifest=False,
         )
         return {
             "api_version": "api_v1",
@@ -247,10 +302,12 @@ class TrainingManager:
             "dataset_source": inspection.dataset_source,
             "dataset_summary": inspection.summary,
             "supported_backbones": list(SUPPORTED_BACKBONES),
+            "cached_backbones": cached_backbones,
+            "cache_warnings": cache_warnings,
             "defaults": {
                 "mode": "demo",
                 "backbone": "mobilenet_v3_small",
-                "epochs": 10,
+                "epochs": 20,
                 "warmup_epochs": 2,
                 "batch_size": 8,
                 "learning_rate": 1e-3,
@@ -258,6 +315,8 @@ class TrainingManager:
                 "seed": 42,
                 "grayscale": False,
                 "pretrained": True,
+                "early_stopping": True,
+                "early_stopping_patience": 6,
                 "step_delay_ms": 650,
             },
         }
@@ -337,6 +396,8 @@ class TrainingManager:
             grayscale=grayscale,
             allow_synthetic_fallback=(mode == "demo"),
             include_examples=True,
+            split_manifest_path=self._split_manifest_path(),
+            persist_split_manifest=self.runs_dir is not None,
         )
         if mode == "real" and not inspection.available:
             raise ServiceError(
@@ -360,6 +421,8 @@ class TrainingManager:
             seed=seed,
             grayscale=grayscale,
             pretrained=effective_pretrained,
+            early_stopping=bool(params["early_stopping"]),
+            early_stopping_patience=int(params["early_stopping_patience"]),  # type: ignore[arg-type]
             augmentation=AugmentationConfig(),
         )
 
@@ -395,6 +458,15 @@ class TrainingManager:
                 warnings_list.append(
                     "Run directory is read-only; storing telemetry in memory for this session."
                 )
+            if mode == "real" and effective_pretrained:
+                cache_warning = uncached_backbone_warning(
+                    config.backbone, check_cached_backbones()
+                )
+                if cache_warning is not None:
+                    env_dict = run_doc["environment"]  # type: ignore[index]
+                    warnings_list = env_dict["dataset_warnings"]  # type: ignore[index]
+                    if cache_warning not in warnings_list:
+                        warnings_list.append(cache_warning)
 
             self._cancel_event = threading.Event()
             self._current_run_id = run_id
@@ -515,6 +587,8 @@ class TrainingManager:
                     seed=config.seed,
                     grayscale=config.grayscale,
                     pretrained=config.pretrained,
+                    early_stopping=config.early_stopping,
+                    early_stopping_patience=config.early_stopping_patience,
                     augmentation=config.augmentation,
                 )
                 try:
@@ -530,7 +604,7 @@ class TrainingManager:
                     )
                 except TrainingCancelled:
                     pass
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- record unexpected worker error in run telemetry
             with self._lock:
                 failed_doc = copy.deepcopy(self._runs_cache.get(run_id))
             if failed_doc is not None and failed_doc.get("state") == "running":
@@ -545,6 +619,90 @@ class TrainingManager:
             with self._lock:
                 if self._active_run_id == run_id:
                     self._active_run_id = None
+
+    def export_run(
+        self, run_id: str, *, active_lesson_warning: str | None = None
+    ) -> dict[str, object]:
+        try:
+            validated = validate_run_id(run_id)
+        except ValueError as exc:
+            raise ServiceError(400, "INPUT_INVALID", str(exc)) from None
+
+        worker_to_join: threading.Thread | None = None
+        with self._lock:
+            if self._closed:
+                raise ServiceError(503, "SERVICE_UNAVAILABLE", "Service is stopping.")
+            if self._active_run_id == validated and (
+                self._thread is not None and self._thread.is_alive()
+            ):
+                cached = self._runs_cache.get(validated)
+                state = cached.get("state") if isinstance(cached, dict) else "running"
+                if state == "running":
+                    raise ServiceError(
+                        409,
+                        "TRAINING_ACTIVE",
+                        "Wait for this training run to finish before exporting.",
+                    )
+                worker_to_join = self._thread
+        if worker_to_join is not None:
+            worker_to_join.join(timeout=2.0)
+
+        if self.runs_dir is None:
+            raise ServiceError(
+                409,
+                "TRAINING_UNAVAILABLE",
+                "Runs directory is not configured for model export.",
+            )
+
+        run_dir = self.runs_dir / validated
+        checkpoint_path = run_dir / "best.pt"
+        if not checkpoint_path.is_file():
+            if run_dir.is_dir() or self._load_run_from_disk(validated) is not None:
+                raise ServiceError(
+                    409,
+                    "TRAINING_UNAVAILABLE",
+                    "This run has no saved PyTorch checkpoint (best.pt) to export.",
+                )
+            raise ServiceError(404, "NOT_FOUND", "Training run was not found.")
+
+        if (
+            not is_torch_available()
+            or importlib.util.find_spec("onnx") is None
+            or importlib.util.find_spec("onnxruntime") is None
+        ):
+            raise ServiceError(
+                409,
+                "TRAINING_UNAVAILABLE",
+                "Export requires PyTorch, onnx, and onnxruntime in this environment.",
+            )
+
+        from .export import export_run_to_classroom
+
+        try:
+            exported = export_run_to_classroom(self.runs_dir, validated)
+        except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+            raise ServiceError(
+                500, "INTERNAL_ERROR", sanitize_error_message(exc)
+            ) from None
+
+        meta = exported["metadata"]
+        readiness = compute_readiness_tier(
+            mock=False,
+            run_id=meta.get("run_id") if isinstance(meta, dict) else validated,
+            train_images=meta.get("train_images") if isinstance(meta, dict) else None,
+            test_accuracy=meta.get("test_accuracy") if isinstance(meta, dict) else None,
+            test_count=meta.get("test_count") if isinstance(meta, dict) else None,
+        )
+        return {
+            "api_version": "api_v1",
+            "run_id": validated,
+            "onnx_filename": Path(str(exported["onnx_path"])).name,
+            "parity_max_abs_error": round(float(exported["parity_max_abs_error"]), 8),
+            "metadata": meta,
+            "restart_required": True,
+            "readiness": readiness,
+            "active_lesson_warning": active_lesson_warning,
+        }
 
     def close(self, timeout: float = 5.0) -> None:
         with self._lock:

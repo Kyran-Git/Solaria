@@ -11,11 +11,12 @@ from pathlib import Path
 
 import torch
 from torch import nn
+from torchvision import datasets
 
-from .classes import CLASS_IDS
+from .classes import CLASS_IDS, display_name
 from .config import TrainConfig
 from .data import build_datasets, loaders
-from .evaluate import evaluate
+from .evaluate import evaluate, evaluate_test
 from .model import (
     create_backbone,
     set_backbone_frozen,
@@ -32,6 +33,7 @@ from .training_telemetry import (
     build_initial_run_document,
     generate_run_id,
     inspect_dataset,
+    readiness_from_run,
     sanitize_error_message,
     select_tracked_samples,
     utc_now_iso,
@@ -103,6 +105,80 @@ def _canonical_eval_classes(classes: list[str]) -> list[str]:
     ordered = [c for c in CLASS_IDS if c in present]
     extras = [c for c in classes if c not in CLASS_IDS]
     return ordered + extras
+
+
+def _build_test_evaluation_payload(
+    metrics: dict[str, object],
+    *,
+    epoch: int,
+    classes: list[str],
+    source_classes: list[str],
+    sample_count: int,
+) -> dict[str, object]:
+    raw_matrix: list[list[int]] = metrics["confusion_matrix"]  # type: ignore[assignment]
+    src_idx_by_label = {label: idx for idx, label in enumerate(source_classes)}
+    n = len(classes)
+    matrix = [[0] * n for _ in range(n)]
+    for i, true_label in enumerate(classes):
+        si = src_idx_by_label.get(true_label)
+        if si is None or si >= len(raw_matrix):
+            continue
+        for j, pred_label in enumerate(classes):
+            sj = src_idx_by_label.get(pred_label)
+            if sj is None or sj >= len(raw_matrix[si]):
+                continue
+            matrix[i][j] = int(raw_matrix[si][sj])
+
+    per_class: list[dict[str, object]] = []
+    for i, label in enumerate(classes):
+        support = int(sum(matrix[i]))
+        tp = int(matrix[i][i])
+        fp = int(sum(matrix[row][i] for row in range(n)) - tp)
+        fn = int(support - tp)
+        acc = (tp / support) if support else 0.0
+        precision = (tp / (tp + fp)) if (tp + fp) else 0.0
+        recall = (tp / (tp + fn)) if (tp + fn) else 0.0
+        f1 = (2.0 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
+        per_class.append(
+            {
+                "label": label,
+                "display_name": display_name(label),
+                "support": support,
+                "accuracy": round(acc, 4),
+                "precision": round(precision, 4),
+                "recall": round(recall, 4),
+                "f1": round(f1, 4),
+            }
+        )
+
+    cov_rows: list[dict[str, float | int | None]] = []
+    for row in metrics.get("coverage_vs_accuracy", []):  # type: ignore[union-attr]
+        raw_acc = row.get("accepted_accuracy")
+        cov_rows.append(
+            {
+                "threshold": float(row["threshold"]),
+                "accepted_count": int(row.get("accepted_count", 0)),
+                "total_count": int(row.get("total_count", sample_count)),
+                "accepted_fraction": round(float(row["accepted_fraction"]), 4),
+                "accepted_accuracy": round(float(raw_acc), 4) if raw_acc is not None else None,
+            }
+        )
+    total_misclassified = sum(
+        matrix[i][j] for i in range(n) for j in range(n) if i != j
+    )
+    return {
+        "epoch": epoch,
+        "sample_count": sample_count,
+        "accuracy": round(float(metrics["accuracy"]), 4),
+        "macro_f1": round(float(metrics["macro_f1"]), 4),
+        "val_loss": round(float(metrics["val_loss"]), 4),
+        "classes": list(classes),
+        "confusion_matrix": matrix,
+        "per_class": per_class,
+        "coverage_vs_accuracy": cov_rows,
+        "total_misclassified": total_misclassified,
+        "misclassified_samples": [],
+    }
 
 
 def train(
@@ -247,6 +323,13 @@ def train(
     eval_classes = _canonical_eval_classes(list(bundle.classes))
     fine_tune_epochs = max(0, resolved_config.epochs - resolved_config.warmup_epochs)
     freeze_bn = effective_pretrained and resolved_config.batch_size <= 16
+    early_stopping = bool(getattr(resolved_config, "early_stopping", True))
+    es_patience = max(1, int(getattr(resolved_config, "early_stopping_patience", 6)))
+    es_min_delta = 0.01
+    es_best_loss = float("inf")
+    es_wait = 0
+    run_doc.setdefault("early_stopped", False)
+    run_doc.setdefault("stopped_epoch", None)
 
     def persist(event_name: str) -> None:
         run_doc["duration_seconds"] = round(time.monotonic() - started_mono, 3)
@@ -319,15 +402,20 @@ def train(
             sample_details: list[dict[str, object]] = metrics.pop(
                 "sample_details", []
             )  # type: ignore[assignment]
-            write_json(output / "metrics.json", metrics)
 
             val_acc = float(metrics["accuracy"])
             val_loss = float(metrics["val_loss"])
-            is_best = val_acc > best_acc or (val_acc == best_acc and val_loss < best_loss)
+            # Unified C6 Option 1: lowest val_loss primary, highest val_accuracy tie-break.
+            is_best = (
+                best_epoch is None
+                or val_loss < best_loss - 1e-4
+                or (abs(val_loss - best_loss) <= 1e-4 and val_acc > best_acc)
+            )
             if is_best:
                 best_acc = val_acc
                 best_loss = val_loss
                 best_epoch = epoch_num
+                write_json(output / "metrics.json", metrics)
                 save_checkpoint(
                     output / "best.pt",
                     model,
@@ -337,6 +425,12 @@ def train(
                     resolved_config,
                 )
                 checkpoint_saved = True
+
+            if val_loss < es_best_loss - es_min_delta:
+                es_best_loss = val_loss
+                es_wait = 0
+            elif epoch_num > resolved_config.warmup_epochs:
+                es_wait += 1
 
             targets = [int(item["true_index"]) for item in sample_details]
             preds = [int(item["predicted_index"]) for item in sample_details]
@@ -394,17 +488,51 @@ def train(
             epochs_list: list[dict[str, object]] = run_doc["epochs"]  # type: ignore[assignment]
             epochs_list.append(epoch_record)
             run_doc["best_epoch"] = best_epoch
+            if is_best:
+                run_doc["best_evaluation"] = eval_payload
             run_doc["latest_evaluation"] = eval_payload
             run_doc["phase"] = phase
             run_doc["phase_explanation"] = PHASE_EXPLANATIONS[phase]
-            run_doc["model_ready"] = checkpoint_saved
+            run_doc["model_ready"] = False
+            if (
+                early_stopping
+                and epoch_num > resolved_config.warmup_epochs
+                and es_wait >= es_patience
+            ):
+                run_doc["early_stopped"] = True
+                run_doc["stopped_epoch"] = epoch_num
+                persist("epoch")
+                break
             persist("epoch")
+
+        if (
+            checkpoint_saved
+            and best_epoch is not None
+            and isinstance(bundle.test, datasets.ImageFolder)
+            and len(bundle.test.samples) > 0
+        ):
+            best_state = torch.load(output / "best.pt", map_location=device, weights_only=False)
+            model.load_state_dict(best_state["model"])
+            test_metrics = evaluate_test(
+                model,
+                bundle,
+                resolved_config.batch_size,
+                resolved_config.num_workers,
+                device,
+            )
+            run_doc["test_evaluation"] = _build_test_evaluation_payload(
+                test_metrics,
+                epoch=best_epoch,
+                classes=eval_classes,
+                source_classes=list(bundle.classes),
+                sample_count=len(bundle.test.samples),
+            )
 
         run_doc["state"] = "completed"
         run_doc["phase"] = "completed"
         run_doc["phase_explanation"] = PHASE_EXPLANATIONS["completed"]
         run_doc["finished_at"] = utc_now_iso()
-        run_doc["model_ready"] = checkpoint_saved
+        run_doc["model_ready"] = bool(readiness_from_run(run_doc)["ready"])
         persist("completed")
         return output / "best.pt"
     except TrainingCancelled:
@@ -412,7 +540,7 @@ def train(
         run_doc["phase"] = "cancelled"
         run_doc["phase_explanation"] = PHASE_EXPLANATIONS["cancelled"]
         run_doc["finished_at"] = utc_now_iso()
-        run_doc["model_ready"] = checkpoint_saved
+        run_doc["model_ready"] = False
         persist("cancelled")
         raise
     except Exception as exc:
@@ -421,6 +549,6 @@ def train(
         run_doc["phase_explanation"] = PHASE_EXPLANATIONS["failed"]
         run_doc["error"] = sanitize_error_message(exc)
         run_doc["finished_at"] = utc_now_iso()
-        run_doc["model_ready"] = checkpoint_saved
+        run_doc["model_ready"] = False
         persist("failed")
         raise

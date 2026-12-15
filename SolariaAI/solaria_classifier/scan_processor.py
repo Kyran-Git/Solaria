@@ -9,7 +9,7 @@ import warnings
 
 import cv2
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from solaria_vision.clean import clean_image
 from solaria_vision.quality import failure
@@ -51,7 +51,7 @@ def process_scan(
                 if image.format not in {"PNG", "JPEG"} or image.width * image.height > max_image_pixels:
                     raise ValueError("Unsupported image or dimensions.")
                 image.load()
-                rgb = image.convert("RGB")
+                rgb = ImageOps.exif_transpose(image).convert("RGB")
     except (
         UnidentifiedImageError,
         OSError,
