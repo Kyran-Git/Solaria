@@ -3,6 +3,7 @@ package net.kyrangit.solaria.client.training;
 import net.kyrangit.solaria.client.QuizScreen;
 import net.kyrangit.solaria.client.ScannerMenuScreen;
 import net.kyrangit.solaria.client.ScannerScreen;
+import net.kyrangit.solaria.client.manual.ManualScreen;
 import net.kyrangit.solaria.client.ui.SolariaUiKit;
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics;
 import net.kyrangit.solaria.training.TrainingPackets;
@@ -31,7 +32,8 @@ public final class TrainingHudOverlay {
 		if (mc.getDebugOverlay().showDebugScreen()) {
 			return;
 		}
-		if (mc.screen instanceof ScannerScreen || mc.screen instanceof ScannerMenuScreen || mc.screen instanceof QuizScreen) {
+		if (mc.screen instanceof ScannerScreen || mc.screen instanceof ScannerMenuScreen
+			|| mc.screen instanceof QuizScreen || mc.screen instanceof ManualScreen) {
 			return;
 		}
 		TrainingPackets.Status status = ClientTrainingState.visibleHudStatus(System.nanoTime());

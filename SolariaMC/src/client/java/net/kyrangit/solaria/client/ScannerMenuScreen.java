@@ -2,6 +2,7 @@ package net.kyrangit.solaria.client;
 
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.kyrangit.solaria.blueprint.AstronomyClass;
+import net.kyrangit.solaria.client.manual.ManualScreen;
 import net.kyrangit.solaria.client.training.ClientTrainingState;
 import net.kyrangit.solaria.client.ui.SolariaButton;
 import net.kyrangit.solaria.client.ui.SolariaUiKit;
@@ -94,7 +95,15 @@ public final class ScannerMenuScreen extends Screen {
 		if (!quiz.active) quiz.setTooltip(Tooltip.create(Component.translatable("solaria.menu.quiz.unavailable")));
 		addRenderableWidget(quiz);
 
-		addRenderableWidget(new SolariaButton(layout.buttons().get(2), Component.translatable("solaria.menu.close"),
+		UiLayoutMetrics.Rect manualRect = layout.manualButton() != null
+			? layout.manualButton()
+			: layout.buttons().get(2);
+		addRenderableWidget(new SolariaButton(manualRect, Component.translatable("solaria.menu.manual"),
+			SolariaButton.Style.PRIMARY, b -> {
+				if (this.minecraft != null) this.minecraft.setScreen(new ManualScreen(this));
+			}));
+
+		addRenderableWidget(new SolariaButton(layout.buttons().get(3), Component.translatable("solaria.menu.close"),
 			SolariaButton.Style.DEFAULT, b -> onClose()));
 	}
 
