@@ -433,7 +433,7 @@ public final class UiLayoutMetrics {
 		int rowGap
 	) {
 		public int modalHeaderHeight() {
-			return compact ? 18 : 22;
+			return footer == null ? 18 : 22;
 		}
 
 		/**
@@ -520,7 +520,7 @@ public final class UiLayoutMetrics {
 
 			// Centered modal overlay inside panel for confirmation prompts and body/player pickers.
 			int modalW = Math.min(compact ? 260 : 320, Math.max(160, innerW - (compact ? 8 : 20)));
-			int modalH = Math.min(compact ? 142 : 200, Math.max(100, ph - (tightH ? 14 : 24)));
+			int modalH = Math.min(tightH ? 142 : 200, Math.max(100, ph - (tightH ? 14 : 24)));
 			int modalX = px + (pw - modalW) / 2;
 			int modalY = py + (ph - modalH) / 2;
 			Rect modalOverlay = new Rect(modalX, modalY, modalW, modalH);

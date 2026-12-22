@@ -40,6 +40,13 @@ public final class ClientManualState {
 		return state;
 	}
 
+	/** Clears any pending first-join auto-open once the manual has been opened manually or automatically. */
+	public static synchronized void markAutoOpenConsumed() {
+		autoOpenPending = false;
+		autoOpenConsumed = true;
+		autoOpenDelayTicks = 0;
+	}
+
 	/** Clears all cached server state and session flags on disconnect. */
 	public static synchronized void reset() {
 		state = DEFAULT;

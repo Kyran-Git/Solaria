@@ -34,6 +34,14 @@ public final class UiLayoutTests {
 			}
 		}
 
+		// Narrow-tall resized window (compact width < 360, non-tight height >= 220): modal must stay tall enough for 2x5 body picker.
+		verifyManual(340, 250, "narrow-tall (340x250)");
+		ManualLayout narrowTall = ManualLayout.compute(340, 250, true);
+		check(narrowTall.modalBodyArea().height() >= 100,
+			"narrow-tall modalBodyArea has room for 2x5 body picker: height=" + narrowTall.modalBodyArea().height());
+		check(narrowTall.modalHeaderHeight() == 22,
+			"narrow-tall modalHeaderHeight matches non-tight header: " + narrowTall.modalHeaderHeight());
+
 		// Explicit dead-space check on large 1920x1080 scale 2 (960x540).
 		QuizLayout large = QuizLayout.compute(960, 540, 2, 4, false, false, 0, false);
 		check(large.panel().height() < (int) (540 * 0.65),

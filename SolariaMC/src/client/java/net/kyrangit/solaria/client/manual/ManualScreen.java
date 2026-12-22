@@ -114,6 +114,7 @@ public final class ManualScreen extends Screen {
 
 	@Override
 	protected void init() {
+		ClientManualState.markAutoOpenConsumed();
 		snapshot = ClientManualState.snapshot(this.minecraft);
 		if (!snapshot.teacher() && activeTab == ManualTab.TEACHER) {
 			activeTab = ManualTab.HOW_TO_PLAY;
@@ -196,7 +197,7 @@ public final class ManualScreen extends Screen {
 			List<FormattedCharSequence> descLines = this.font.split(
 				Component.translatable(entry.descKey()), textMaxW
 			);
-			int maxDescLines = compact ? 2 : 3;
+			int maxDescLines = compact ? 3 : 4;
 			if (descLines.size() > maxDescLines) {
 				descLines = descLines.subList(0, maxDescLines);
 			}
@@ -497,6 +498,8 @@ public final class ManualScreen extends Screen {
 			if (!snapshot.teacher() && activeTab == ManualTab.TEACHER) {
 				activeTab = ManualTab.HOW_TO_PLAY;
 				scrollOffset = 0;
+				clearModalState();
+			} else if (modalEntry != null && !ManualStateModel.evaluateButton(modalEntry, snapshot).enabled()) {
 				clearModalState();
 			}
 			rebuildWidgets();
@@ -931,7 +934,8 @@ public final class ManualScreen extends Screen {
 			}
 			UiLayoutMetrics.Rect card = new UiLayoutMetrics.Rect(vp.x(), drawY, vp.width(), row.height());
 			boolean enabled = row.state().enabled();
-			if (enabled && (row.button().isHovered() || row.button().isFocused())) {
+			boolean rowHighlighted = enabled && (row.button().isMouseOver(mouseX, mouseY) || row.button().isFocused());
+			if (rowHighlighted) {
 				SolariaUiKit.drawAccentWell(g, card, SolariaUiKit.WELL_LIGHT, SolariaUiKit.CYAN_ACCENT);
 			} else if (enabled) {
 				SolariaUiKit.drawWell(g, card, SolariaUiKit.WELL_LIGHT);
@@ -1091,16 +1095,16 @@ public final class ManualScreen extends Screen {
 				}
 			}
 		}
-		List<String> result = new ArrayList<>(names);
+		List<String> result = new ArrayList<>();
 		if (includeSelfFallback) {
+			// Empty arg runs optional-self commands like `/solaria intro unlock` on the sender.
+			result.add("");
 			String self = selfPlayerName();
-			if (self != null && !self.isBlank() && !names.contains(self)) {
-				result.add(0, self);
-			} else if (result.isEmpty()) {
-				// Empty arg runs `/solaria intro unlock` on self.
-				result.add("");
+			if (self != null && !self.isBlank()) {
+				names.remove(self);
 			}
 		}
+		result.addAll(names);
 		return result;
 	}
 
