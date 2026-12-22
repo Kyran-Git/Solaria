@@ -11,7 +11,10 @@ import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
 import javax.imageio.ImageIO;
+import net.kyrangit.solaria.intro.IntroHub;
 import net.kyrangit.solaria.item.ManualItem;
 import net.kyrangit.solaria.item.SolariaItems;
 import net.kyrangit.solaria.manual.ManualSync;
@@ -47,6 +50,7 @@ public final class ManualItemTest {
 		verifyClientBridgeContract();
 		verifyAssetsAndLang();
 		verifyFirstJoinGrantDecision();
+		verifyDeferredJoinQueue();
 
 		System.out.println("Manual item check (synthetic): " + assertions + " assertions passed.");
 	}
@@ -145,6 +149,39 @@ public final class ManualItemTest {
 			"already-granted player without item (dropped/stored) must skip");
 		check(ManualSync.decideFirstJoinItemGrant(true, true) == FirstJoinItemAction.SKIP,
 			"already-granted player still holding item must skip");
+		check(ManualSync.shouldAddToInventory(0), "slot 0 must allow inventory add");
+		check(ManualSync.shouldAddToInventory(35), "slot 35 must allow inventory add");
+		check(!ManualSync.shouldAddToInventory(-1), "full inventory (-1) must fall back to drop instead of add");
+	}
+
+	private static void verifyDeferredJoinQueue() {
+		IntroHub.PendingJoinQueue queue = new IntroHub.PendingJoinQueue();
+		UUID alice = UUID.randomUUID();
+		UUID bob = UUID.randomUUID();
+		UUID charlie = UUID.randomUUID();
+
+		check(queue.size() == 0 && queue.drain().isEmpty(), "new PendingJoinQueue starts empty");
+		queue.enqueue(null);
+		check(queue.size() == 0, "null UUID is ignored");
+
+		// Joining enqueues for the next END_SERVER_TICK instead of executing synchronously mid-placeNewPlayer.
+		queue.enqueue(alice);
+		queue.enqueue(bob);
+		queue.enqueue(alice); // deduplicated
+		queue.enqueue(charlie);
+		check(queue.size() == 3, "PendingJoinQueue deduplicates repeated UUIDs");
+
+		// Disconnect before next tick cancels the pending join cleanly.
+		queue.cancel(bob);
+		check(queue.size() == 2, "cancel removes disconnected player before tick drain");
+
+		List<UUID> drained = queue.drain();
+		check(drained.equals(List.of(alice, charlie)), "drain preserves FIFO order for remaining players");
+		check(queue.size() == 0 && queue.drain().isEmpty(), "drain empties the queue for subsequent ticks");
+
+		queue.enqueue(bob);
+		queue.clear();
+		check(queue.size() == 0, "clear removes all pending joins on server stop");
 	}
 
 	private static void checkPublicStaticFinal(Field field, Class<?> expectedType, String label) {

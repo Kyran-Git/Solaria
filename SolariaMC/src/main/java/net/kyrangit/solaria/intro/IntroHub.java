@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentSyncPredicate;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
@@ -48,9 +49,12 @@ import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import net.minecraft.world.level.block.state.BlockState;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -110,6 +114,43 @@ public final class IntroHub {
     private static final Map<UUID, Integer> HELD = new ConcurrentHashMap<>();
     /** Stage-3 round start (overworld game time) per player; transient, a restart just needs START again. */
     private static final Map<UUID, Long> ROUND = new ConcurrentHashMap<>();
+    /**
+     * Players whose join hook is deferred to the next {@code END_SERVER_TICK}.
+     *
+     * <p>In MC 26.1.2, {@code ServerPlayConnectionEvents.JOIN} fires inside {@code PlayerList.placeNewPlayer}
+     * via {@code PacketProcessor.processQueuedPackets()} (on the server thread with {@code reentrantCount == 0}),
+     * so {@code server.execute(...)} runs synchronously mid-join before {@code initInventoryMenu()},
+     * {@code addNewPlayer()}, and channel registration finish. Queuing for the next tick ensures join
+     * teleports and first-join item grants always run after {@code placeNewPlayer} completes.
+     */
+    public static final class PendingJoinQueue {
+        private final Set<UUID> pending = new LinkedHashSet<>();
+
+        public synchronized void enqueue(UUID playerId) {
+            if (playerId != null) pending.add(playerId);
+        }
+
+        public synchronized void cancel(UUID playerId) {
+            if (playerId != null) pending.remove(playerId);
+        }
+
+        public synchronized List<UUID> drain() {
+            if (pending.isEmpty()) return List.of();
+            List<UUID> snapshot = new ArrayList<>(pending);
+            pending.clear();
+            return snapshot;
+        }
+
+        public synchronized void clear() {
+            pending.clear();
+        }
+
+        public synchronized int size() {
+            return pending.size();
+        }
+    }
+
+    private static final PendingJoinQueue PENDING_JOINS = new PendingJoinQueue();
 
     /** Orbit Builder slots filled. Server-side fallback treats an unmigrated finished quiz as complete. */
     public static int orbit(Player player) {
@@ -169,26 +210,19 @@ public final class IntroHub {
 
     public static void install() {
         var unused = Data.ORBIT;
-        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
-            ServerPlayer player = handler.getPlayer();
-            // Defer teleport until the join packet sequence has completed.
-            server.execute(() -> {
-                if (player.hasDisconnected()) return;
-                migrateLegacyProgress(player);
-                // The timed round never survives a reconnect: clear half-placed giants so START restarts it fairly.
-                int mask = orbit(player);
-                if (OrbitPuzzle.stage(mask) == 2 && OrbitPuzzle.expire(mask) != mask) player.setAttached(Data.ORBIT, OrbitPuzzle.expire(mask));
-                boolean seen = player.getAttachedOrElse(Data.SEEN, false);
-                player.setAttached(Data.SEEN, true);
-                if (!seen && introEnabled(server)) enter(player, server, true);
-                else if (enrolled(player) && !canScan(player)) enter(player, server, false);
-                ServerPlayer current = server.getPlayerList().getPlayer(player.getUUID());
-                ManualSync.onPlayerJoinAfterIntro(current != null ? current : player);
-            });
-        });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) ->
+            PENDING_JOINS.enqueue(handler.getPlayer().getUUID())
+        );
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
-            HELD.remove(handler.getPlayer().getUUID());
-            ROUND.remove(handler.getPlayer().getUUID());
+            UUID id = handler.getPlayer().getUUID();
+            PENDING_JOINS.cancel(id);
+            HELD.remove(id);
+            ROUND.remove(id);
+        });
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            PENDING_JOINS.clear();
+            HELD.clear();
+            ROUND.clear();
         });
         ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, player, alive) -> {
             // Only an unfinished mission is mandatory; a finished explorer respawns normally.
@@ -201,6 +235,20 @@ public final class IntroHub {
             }
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
+            for (UUID playerId : PENDING_JOINS.drain()) {
+                ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+                if (player == null || player.hasDisconnected()) continue;
+                migrateLegacyProgress(player);
+                // The timed round never survives a reconnect: clear half-placed giants so START restarts it fairly.
+                int mask = orbit(player);
+                if (OrbitPuzzle.stage(mask) == 2 && OrbitPuzzle.expire(mask) != mask) player.setAttached(Data.ORBIT, OrbitPuzzle.expire(mask));
+                boolean seen = player.getAttachedOrElse(Data.SEEN, false);
+                player.setAttached(Data.SEEN, true);
+                if (!seen && introEnabled(server)) enter(player, server, true);
+                else if (enrolled(player) && !canScan(player)) enter(player, server, false);
+                ServerPlayer current = server.getPlayerList().getPlayer(playerId);
+                ManualSync.onPlayerJoinAfterIntro(current != null ? current : player);
+            }
             long now = server.overworld().getGameTime();
             if (now % 20 != 0) return;
             for (ServerPlayer player : java.util.List.copyOf(server.getPlayerList().getPlayers())) {

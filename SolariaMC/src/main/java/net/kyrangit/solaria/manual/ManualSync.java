@@ -71,6 +71,15 @@ public final class ManualSync {
 		return alreadyHasItem ? FirstJoinItemAction.MARK_ONLY : FirstJoinItemAction.GRANT_AND_MARK;
 	}
 
+	/**
+	 * Returns true when an inventory has a free main/hotbar slot. Checked before calling
+	 * {@code Inventory.add(...)} because Creative mode's {@code hasInfiniteMaterials()}
+	 * silently consumes the stack and returns {@code true} when full instead of allowing a drop fallback.
+	 */
+	public static boolean shouldAddToInventory(int freeSlot) {
+		return freeSlot >= 0;
+	}
+
 	public static void install() {
 		var unusedSeen = Data.MANUAL_SEEN;
 		var unusedItemGiven = Data.MANUAL_ITEM_GIVEN;
@@ -92,7 +101,7 @@ public final class ManualSync {
 				if (previous != null && previous != teacher) {
 					sync(player, false);
 				} else if (previous == null && ServerPlayNetworking.canSend(player, ManualPackets.STATE_TYPE)) {
-					LAST_TEACHER.put(player.getUUID(), teacher);
+					syncInitialState(player);
 				}
 			}
 		});
@@ -108,14 +117,18 @@ public final class ManualSync {
 	}
 
 	/**
-	 * Called at the end of {@link IntroHub}'s deferred join task so any automatic Academy
-	 * teleport has already completed before the first-join manual item grant and auto-open
-	 * signal run.
+	 * Called at the end of {@link IntroHub}'s next-tick deferred join pass so {@code placeNewPlayer},
+	 * {@code initInventoryMenu}, and any automatic Academy teleport have all completed before the
+	 * first-join manual item grant and state sync run.
 	 */
 	public static void onPlayerJoinAfterIntro(ServerPlayer player) {
 		if (player == null || player.hasDisconnected()) return;
 		grantFirstJoinManualItem(player);
 		if (!ServerPlayNetworking.canSend(player, ManualPackets.STATE_TYPE)) return;
+		syncInitialState(player);
+	}
+
+	private static void syncInitialState(ServerPlayer player) {
 		boolean seen = player.getAttachedOrElse(Data.MANUAL_SEEN, false);
 		if (!seen) {
 			player.setAttached(Data.MANUAL_SEEN, true);
@@ -125,20 +138,32 @@ public final class ManualSync {
 		}
 	}
 
+	private static boolean hasManualItem(ServerPlayer player) {
+		return player.getInventory().contains(stack -> !stack.isEmpty() && stack.is(SolariaItems.MANUAL))
+			|| (!player.getOffhandItem().isEmpty() && player.getOffhandItem().is(SolariaItems.MANUAL))
+			|| (!player.containerMenu.getCarried().isEmpty() && player.containerMenu.getCarried().is(SolariaItems.MANUAL));
+	}
+
 	private static void grantFirstJoinManualItem(ServerPlayer player) {
 		boolean alreadyGiven = player.getAttachedOrElse(Data.MANUAL_ITEM_GIVEN, false);
-		boolean alreadyHasItem = player.getInventory().contains(stack -> stack.is(SolariaItems.MANUAL))
-			|| player.getOffhandItem().is(SolariaItems.MANUAL);
+		boolean alreadyHasItem = hasManualItem(player);
 		FirstJoinItemAction action = decideFirstJoinItemGrant(alreadyGiven, alreadyHasItem);
 		if (action == FirstJoinItemAction.SKIP) {
 			return;
 		}
 		if (action == FirstJoinItemAction.GRANT_AND_MARK) {
 			ItemStack manualStack = new ItemStack(SolariaItems.MANUAL);
-			if (!player.getInventory().add(manualStack)) {
-				player.drop(manualStack, false);
+			boolean added = shouldAddToInventory(player.getInventory().getFreeSlot())
+				&& player.getInventory().add(manualStack);
+			if (!added) {
+				player.drop(new ItemStack(SolariaItems.MANUAL), false);
 			}
-			player.containerMenu.broadcastChanges();
+			player.getInventory().setChanged();
+			player.inventoryMenu.broadcastChanges();
+			player.inventoryMenu.sendAllDataToRemote();
+			if (player.containerMenu != player.inventoryMenu) {
+				player.containerMenu.broadcastChanges();
+			}
 		}
 		player.setAttached(Data.MANUAL_ITEM_GIVEN, true);
 	}
