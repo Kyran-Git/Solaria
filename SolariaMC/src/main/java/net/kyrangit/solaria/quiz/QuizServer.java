@@ -15,6 +15,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.kyrangit.solaria.SolariaMod;
 import net.kyrangit.solaria.blueprint.AstronomyClass;
+import net.kyrangit.solaria.manual.ManualSync;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
@@ -161,6 +162,7 @@ public final class QuizServer {
 		last.put(id, score);
 		player.setAttached(Data.BEST, Map.copyOf(best));
 		player.setAttached(Data.LAST, Map.copyOf(last));
+		ManualSync.sync(player, false);
 		ServerPlayNetworking.send(player, new QuizPackets.Result(id, score, total, Math.max(score, previous),
 			newBest && previous >= 0, QuizScoring.message(score, total)));
 		play(player, score * 2 >= total ? SoundEvents.PLAYER_LEVELUP : SoundEvents.UI_TOAST_IN, 1.0f);
@@ -173,5 +175,23 @@ public final class QuizServer {
 	/** Best scores for a player, for teacher commands and tests. */
 	public static Map<String, Integer> bestScores(ServerPlayer player) {
 		return player.getAttachedOrElse(Data.BEST, Map.of());
+	}
+
+	/** 10-bit mask matching {@link AstronomyClass} ordinals for bodies with a recorded quiz score. */
+	public static int quizzedMask(ServerPlayer player) {
+		return quizzedMask(bestScores(player));
+	}
+
+	/** Pure helper converting a body-id score map to a 10-bit {@link AstronomyClass} ordinal mask. */
+	public static int quizzedMask(Map<String, Integer> bestScores) {
+		if (bestScores == null || bestScores.isEmpty()) return 0;
+		int mask = 0;
+		for (AstronomyClass body : AstronomyClass.values()) {
+			Integer score = bestScores.get(body.id());
+			if (score != null && score >= 0) {
+				mask |= (1 << body.ordinal());
+			}
+		}
+		return mask;
 	}
 }

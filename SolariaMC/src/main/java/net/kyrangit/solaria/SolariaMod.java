@@ -32,6 +32,8 @@ public class SolariaMod implements ModInitializer {
 		net.kyrangit.solaria.dimension.InternalStructureLabels.register();
 		net.kyrangit.solaria.dimension.MoonPhaseLabels.register();
 		net.kyrangit.solaria.intro.IntroHub.install();
+		net.kyrangit.solaria.manual.ManualPackets.registerTypes();
+		net.kyrangit.solaria.manual.ManualSync.install();
 		net.kyrangit.solaria.scan.ScanPackets.register();
 		net.kyrangit.solaria.training.TrainingPackets.register();
 		new net.kyrangit.solaria.scan.HostScanSessions(config).install();
