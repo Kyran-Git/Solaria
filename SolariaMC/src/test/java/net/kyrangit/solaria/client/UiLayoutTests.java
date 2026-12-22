@@ -1,6 +1,7 @@
 package net.kyrangit.solaria.client;
 
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics;
+import net.kyrangit.solaria.client.ui.UiLayoutMetrics.ManualLayout;
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics.MenuLayout;
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics.QuizLayout;
 import net.kyrangit.solaria.client.ui.UiLayoutMetrics.Rect;
@@ -28,9 +29,18 @@ public final class UiLayoutTests {
 				verifyQuizModes(w, h, tag);
 				verifyScanner(w, h, tag);
 				verifyMenus(w, h, tag);
+				verifyManual(w, h, tag);
 				verifyTrainingHud(w, h, tag);
 			}
 		}
+
+		// Narrow-tall resized window (compact width < 360, non-tight height >= 220): modal must stay tall enough for 2x5 body picker.
+		verifyManual(340, 250, "narrow-tall (340x250)");
+		ManualLayout narrowTall = ManualLayout.compute(340, 250, true);
+		check(narrowTall.modalBodyArea().height() >= 100,
+			"narrow-tall modalBodyArea has room for 2x5 body picker: height=" + narrowTall.modalBodyArea().height());
+		check(narrowTall.modalHeaderHeight() == 22,
+			"narrow-tall modalHeaderHeight matches non-tight header: " + narrowTall.modalHeaderHeight());
 
 		// Explicit dead-space check on large 1920x1080 scale 2 (960x540).
 		QuizLayout large = QuizLayout.compute(960, 540, 2, 4, false, false, 0, false);
@@ -152,6 +162,14 @@ public final class UiLayoutTests {
 	private static void verifyMenus(int w, int h, String tag) {
 		MenuLayout main = MenuLayout.computeMain(w, h);
 		checkCenteredBounds(main.panel(), w, h, tag + " menuMain");
+		check(main.buttons().size() == 4, tag + " menuMain has 4 buttons (Scan, Quiz, Manual, Close)");
+		check(main.manualButton() != null, tag + " menuMain manualButton non-null");
+		check(main.manualButton().equals(main.buttons().get(2)), tag + " menuMain manualButton aliases index 2");
+		checkInside(main.panel(), main.manualButton(), 40, 14, tag + " menuMain manualBtn");
+		for (int i = 0; i < main.buttons().size() - 1; i++) {
+			check(main.buttons().get(i).bottom() <= main.buttons().get(i + 1).y(),
+				tag + " menuMain button " + i + " sits above button " + (i + 1));
+		}
 		List<Rect> mainBoxes = new ArrayList<>();
 		mainBoxes.add(main.closeButton());
 		mainBoxes.add(main.headerChip());
@@ -164,6 +182,7 @@ public final class UiLayoutTests {
 
 		MenuLayout picker = MenuLayout.computePicker(w, h, 10);
 		checkCenteredBounds(picker.panel(), w, h, tag + " menuPicker");
+		check(picker.manualButton() == null, tag + " menuPicker manualButton is null");
 		List<Rect> pickerBoxes = new ArrayList<>();
 		pickerBoxes.add(picker.closeButton());
 		pickerBoxes.add(picker.headerChip());
@@ -173,6 +192,101 @@ public final class UiLayoutTests {
 			pickerBoxes.add(r);
 		}
 		checkNoOverlaps(pickerBoxes, tag + " menuPicker");
+	}
+
+	private static void verifyManual(int w, int h, String tag) {
+		for (boolean showTeacherTab : new boolean[]{false, true}) {
+			String label = tag + " manual(teacher=" + showTeacherTab + ")";
+			ManualLayout l = ManualLayout.compute(w, h, showTeacherTab);
+			check(UiLayoutMetrics.manual(w, h, showTeacherTab).equals(l), label + " factory helper matches compute");
+			checkCenteredBounds(l.panel(), w, h, label);
+			check(l.showTeacherTab() == showTeacherTab, label + " showTeacherTab flag");
+			check(l.compact() == (h < 220 || w < 360), label + " compact mode flag");
+			check(l.rowHeight() > 0 && l.rowGap() >= 0, label + " positive row metrics");
+
+			checkInside(l.panel(), l.header(), 160, 18, label + " header");
+			checkInside(l.header(), l.closeButton(), 12, 12, label + " closeInHeader");
+			checkInside(l.panel(), l.closeButton(), 12, 12, label + " close");
+			checkInside(l.header(), l.headerChip(), 24, 10, label + " headerChipInHeader");
+			checkInside(l.panel(), l.headerChip(), 24, 10, label + " headerChip");
+			checkNoOverlaps(List.of(l.closeButton(), l.headerChip()), label + " headerControls");
+
+			checkInside(l.panel(), l.tabBar(), 160, 16, label + " tabBar");
+			checkInside(l.tabBar(), l.howToPlayTab(), 40, 14, label + " howToPlayTab");
+			checkInside(l.tabBar(), l.commandsTab(), 40, 14, label + " commandsTab");
+			List<Rect> tabs = new ArrayList<>();
+			tabs.add(l.howToPlayTab());
+			tabs.add(l.commandsTab());
+			if (showTeacherTab) {
+				check(l.teacherTab() != null, label + " teacherTab present");
+				checkInside(l.tabBar(), l.teacherTab(), 40, 14, label + " teacherTab");
+				tabs.add(l.teacherTab());
+			} else {
+				check(l.teacherTab() == null, label + " teacherTab hidden");
+			}
+			checkNoOverlaps(tabs, label + " tabs");
+
+			checkInside(l.panel(), l.contentViewport(), 80, 40, label + " viewport");
+			checkInside(l.panel(), l.scrollbarTrack(), 5, 40, label + " scrollbarTrack");
+			check(l.scrollbarTrack().y() == l.contentViewport().y()
+				&& l.scrollbarTrack().height() == l.contentViewport().height(),
+				label + " scrollbarTrack aligned vertically with viewport");
+
+			List<Rect> sections = new ArrayList<>();
+			sections.add(l.header());
+			sections.add(l.tabBar());
+			sections.add(l.contentViewport());
+			sections.add(l.scrollbarTrack());
+			if (h < 220) {
+				check(l.footer() == null, label + " footer hidden on tight screen");
+			} else {
+				check(l.footer() != null, label + " footer present");
+				checkInside(l.panel(), l.footer(), 80, 12, label + " footer");
+				sections.add(l.footer());
+			}
+			checkNoOverlaps(sections, label + " sections");
+
+			// Scrollbar thumb clamping across fitting, overflowing, extreme, and out-of-range offsets.
+			Rect track = l.scrollbarTrack();
+			int vpH = l.contentViewport().height();
+			check(ManualLayout.scrollbarThumb(null, vpH, vpH * 2, 0) == null, label + " thumb null for null track");
+			check(ManualLayout.scrollbarThumb(new Rect(0, 0, 0, 40), vpH, vpH * 2, 0) == null, label + " thumb null for zero width");
+			check(ManualLayout.scrollbarThumb(new Rect(0, 0, 6, 0), vpH, vpH * 2, 0) == null, label + " thumb null for zero height");
+			check(ManualLayout.scrollbarThumb(track, vpH, vpH, 0) == null, label + " thumb null when content equals viewport");
+			check(ManualLayout.scrollbarThumb(track, vpH, vpH - 1, 0) == null, label + " thumb null when content fits");
+
+			int[] contentHeights = {vpH + 1, vpH * 3, vpH * 100};
+			for (int contentH : contentHeights) {
+				int maxScroll = contentH - vpH;
+				int prevY = track.y();
+				int[] offsets = {-100, 0, maxScroll / 2, maxScroll, maxScroll + 200};
+				for (int offset : offsets) {
+					Rect thumb = ManualLayout.scrollbarThumb(track, vpH, contentH, offset);
+					check(thumb != null, label + " thumb present for contentH=" + contentH);
+					check(track.contains(thumb), label + " thumb clamped inside track " + track + " vs " + thumb);
+					check(thumb.height() >= Math.min(track.height(), 14),
+						label + " thumb min height respected: " + thumb.height());
+					if (offset >= 0 && offset <= maxScroll) {
+						check(thumb.y() >= prevY, label + " thumb y monotonic at offset=" + offset);
+						prevY = thumb.y();
+					}
+				}
+				Rect atTop = ManualLayout.scrollbarThumb(track, vpH, contentH, 0);
+				Rect atBottom = ManualLayout.scrollbarThumb(track, vpH, contentH, maxScroll);
+				check(atTop.y() == track.y(), label + " thumb at top starts at track.y");
+				check(atBottom.bottom() == track.bottom(), label + " thumb at bottom ends at track.bottom");
+			}
+
+			// Modal overlay and internal controls.
+			checkInside(l.panel(), l.modalOverlay(), 160, 100, label + " modalOverlay");
+			checkInside(l.modalOverlay(), l.modalBodyArea(), 40, 24, label + " modalBodyArea");
+			check(l.modalBodyArea().y() >= l.modalOverlay().y() + l.modalHeaderHeight(),
+				label + " modalBodyArea clears modal header");
+			checkInside(l.modalOverlay(), l.modalCancelButton(), 40, 14, label + " modalCancelButton");
+			checkInside(l.modalOverlay(), l.modalConfirmButton(), 40, 14, label + " modalConfirmButton");
+			checkNoOverlaps(List.of(l.modalBodyArea(), l.modalCancelButton(), l.modalConfirmButton()),
+				label + " modalControls");
+		}
 	}
 
 	private static void verifyTrainingHud(int w, int h, String tag) {

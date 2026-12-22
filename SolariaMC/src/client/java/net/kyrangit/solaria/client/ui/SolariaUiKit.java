@@ -53,16 +53,209 @@ public final class SolariaUiKit {
 	}
 
 	public static void drawBackdrop(GuiGraphicsExtractor g, int width, int height) {
+		drawBackdrop(g, width, height, System.currentTimeMillis() / 1000f, false);
+	}
+
+	/**
+	 * Renders the translucent dark starfield backdrop. When {@code lowEffects} is {@code true},
+	 * stars remain completely static (no drift or motion) to respect reduced-motion preferences.
+	 */
+	public static void drawBackdrop(
+		GuiGraphicsExtractor g,
+		int width,
+		int height,
+		float timeSeconds,
+		boolean lowEffects
+	) {
 		g.fill(0, 0, width, height, BACKDROP);
-		long now = System.currentTimeMillis();
 		int maxW = Math.max(1, width);
 		int maxH = Math.max(1, height);
-		for (int i = 0; i < 55; i++) {
-			int sx = Math.floorMod(i * 7919 + (int) (now / (110 + (i % 3) * 70)), maxW);
+		int starCount = lowEffects ? 40 : 55;
+		for (int i = 0; i < starCount; i++) {
+			int drift = lowEffects ? 0 : (int) ((timeSeconds * 1000f) / (110 + (i % 3) * 70));
+			int sx = Math.floorMod(i * 7919 + drift, maxW);
 			int sy = Math.floorMod(i * 104729, maxH);
 			int size = 1 + (i % 2);
-			g.fill(sx, sy, sx + size, sy + size, i % 5 == 0 ? 0xC0FFF2BA : 0x80D7E8FF);
+			int color = i % 5 == 0
+				? (lowEffects ? 0x90FFF2BA : 0xC0FFF2BA)
+				: (lowEffects ? 0x60D7E8FF : 0x80D7E8FF);
+			g.fill(sx, sy, sx + size, sy + size, color);
 		}
+	}
+
+	/** Clamped cubic ease-out curve for a single subtle screen-open transition. */
+	public static float easeOutCubic(float t) {
+		float clamped = Math.max(0f, Math.min(1f, t));
+		float inv = 1f - clamped;
+		return 1f - inv * inv * inv;
+	}
+
+	/**
+	 * Draws a ceramic-slate navigation tab button with high-contrast label ink and non-color-only
+	 * active/focus indicators (top/bottom cyan bar and raised indicator pip for active tabs, crisp
+	 * outer focus ring for keyboard navigation).
+	 */
+	public static void drawTabButton(
+		GuiGraphicsExtractor g,
+		Font font,
+		UiLayoutMetrics.Rect r,
+		String label,
+		boolean active,
+		boolean hovered,
+		boolean focused
+	) {
+		if (r == null || r.width() < 12 || r.height() < 10) {
+			return;
+		}
+		int x = r.x();
+		int y = r.y();
+		int w = r.width();
+		int h = r.height();
+		int x2 = r.right();
+		int y2 = r.bottom();
+
+		if (active) {
+			// Deep teal-cyan fill keeps white label ink >= 4.8:1 WCAG contrast.
+			drawMatteFill(g, x, y, w, h, 0xFF237B91, 0xFF1A6376, 0xFF66CFE3, 0xFF134857, 0xFF103C49);
+			g.fill(x + 2, y + 1, x2 - 2, y + 3, CYAN_ACCENT);
+			g.fill(x + 2, y + 1, x2 - 2, y + 2, CYAN_BRIGHT);
+			// Non-color-only active cue: small centered underline bar at bottom edge.
+			int notchW = Math.min(24, Math.max(8, w / 3));
+			int nx = x + (w - notchW) / 2;
+			g.fill(nx, y2 - 2, nx + notchW, y2, CYAN_BRIGHT);
+		} else {
+			int fill = hovered ? 0xFFD0D6E4 : WELL_LIGHT;
+			drawWell(g, r, fill);
+			if (hovered) {
+				g.fill(x + 2, y2 - 2, x2 - 2, y2 - 1, CYAN_ACCENT);
+			}
+		}
+
+		if (focused) {
+			int ring = active ? CYAN_BRIGHT : 0xFF184E5E;
+			g.fill(x, y, x2, y + 1, ring);
+			g.fill(x, y2 - 1, x2, y2, ring);
+			g.fill(x, y, x + 1, y2, ring);
+			g.fill(x2 - 1, y, x2, y2, ring);
+		}
+
+		String clipped = clipText(font, label, Math.max(8, w - 8));
+		int tw = font.width(clipped);
+		int tx = x + (w - tw) / 2;
+		int ty = y + (h - 8) / 2;
+		g.text(font, clipped, tx, ty, active ? TEXT_WHITE : TEXT_DARK, active);
+	}
+
+	/** Draws a ceramic-slate section heading with a cyan marker bar and thin horizontal divider. */
+	public static void drawSectionHeader(
+		GuiGraphicsExtractor g,
+		Font font,
+		int x,
+		int y,
+		int width,
+		String title
+	) {
+		if (width <= 12) {
+			return;
+		}
+		g.fill(x, y, x + 2, y + 8, CYAN_ACCENT);
+		String clipped = clipText(font, title, Math.max(8, width - 8));
+		g.text(font, clipped, x + 6, y, TEXT_DARK, false);
+		drawDivider(g, x, y + 10, width);
+	}
+
+	/**
+	 * Draws a compact numbered or symbol badge for guide steps and status lists.
+	 * Active badges render as solid {@code accentColor} with white text; inactive badges render
+	 * on {@link #CHIP_BG} with {@link #TEXT_DARK} text and an accent left strip.
+	 */
+	public static void drawStepBadge(
+		GuiGraphicsExtractor g,
+		Font font,
+		int x,
+		int y,
+		int size,
+		String label,
+		int accentColor,
+		boolean active
+	) {
+		int s = Math.max(10, size);
+		if (active) {
+			g.fill(x, y, x + s, y + s, PANEL_OUTLINE);
+			g.fill(x + 1, y + 1, x + s - 1, y + s - 1, accentColor);
+			g.fill(x + 1, y + 1, x + s - 1, y + 2, 0x40FFFFFF);
+		} else {
+			g.fill(x, y, x + s, y + s, CHIP_BORDER);
+			g.fill(x + 1, y + 1, x + s - 1, y + s - 1, CHIP_BG);
+			g.fill(x + 1, y + 1, x + 3, y + s - 1, accentColor);
+		}
+		if (label != null && !label.isEmpty()) {
+			String clipped = clipText(font, label, Math.max(8, s - 2));
+			int tw = font.width(clipped);
+			int tx = x + (s - tw) / 2;
+			int ty = y + (s - 8) / 2;
+			g.text(font, clipped, tx, ty, active ? TEXT_WHITE : TEXT_DARK, active);
+		}
+	}
+
+	/** Draws a recessed scrollbar track and proportional draggable thumb when content overflows. */
+	public static void drawScrollbar(
+		GuiGraphicsExtractor g,
+		UiLayoutMetrics.Rect track,
+		int viewportHeight,
+		int contentHeight,
+		int scrollOffset
+	) {
+		drawScrollbar(g, track, viewportHeight, contentHeight, scrollOffset, false);
+	}
+
+	/** Draws a recessed scrollbar track and proportional thumb with optional hover/drag highlight. */
+	public static void drawScrollbar(
+		GuiGraphicsExtractor g,
+		UiLayoutMetrics.Rect track,
+		int viewportHeight,
+		int contentHeight,
+		int scrollOffset,
+		boolean highlighted
+	) {
+		if (track == null || track.width() < 3 || track.height() < 6) {
+			return;
+		}
+		drawWell(g, track, TRACK_BG);
+		UiLayoutMetrics.Rect thumb = UiLayoutMetrics.ManualLayout.scrollbarThumb(
+			track, viewportHeight, contentHeight, scrollOffset
+		);
+		if (thumb == null) {
+			return;
+		}
+		int fill = highlighted ? CYAN_BRIGHT : CYAN_ACCENT;
+		int border = highlighted ? 0xFF184E5E : 0xFF237B91;
+		g.fill(thumb.x(), thumb.y(), thumb.right(), thumb.bottom(), border);
+		if (thumb.width() >= 3 && thumb.height() >= 3) {
+			g.fill(thumb.x() + 1, thumb.y() + 1, thumb.right() - 1, thumb.bottom() - 1, fill);
+		}
+	}
+
+	/** Draws a translucent dim scrim over {@code parent} behind an in-panel modal dialog. */
+	public static void drawModalScrim(GuiGraphicsExtractor g, UiLayoutMetrics.Rect parent) {
+		if (parent == null) {
+			return;
+		}
+		g.fill(parent.x(), parent.y(), parent.right(), parent.bottom(), 0x9909101D);
+	}
+
+	/** Draws a ceramic-slate modal dialog frame reusing {@link #drawPanel}. */
+	public static void drawModalPanel(
+		GuiGraphicsExtractor g,
+		Font font,
+		UiLayoutMetrics.Rect modal,
+		String title,
+		int headerH
+	) {
+		if (modal == null) {
+			return;
+		}
+		drawPanel(g, font, modal, title, headerH, null, null, DOT_CYAN);
 	}
 
 	public static void drawPanel(

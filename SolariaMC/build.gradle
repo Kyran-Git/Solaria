@@ -347,9 +347,34 @@ tasks.register('quizBankTest', JavaExec) {
 	}
 }
 
+tasks.register('manualCommandCoverageTest', JavaExec) {
+	group = 'verification'
+	description = 'Verifies 100% bidirectional command coverage between registered /solaria commands and ManualCatalog.'
+	dependsOn testClasses
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'net.kyrangit.solaria.ManualCommandCoverageTest'
+	jvmArgs '--sun-misc-unsafe-memory-access=allow'
+	javaLauncher = javaToolchains.launcherFor {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
+tasks.register('manualStateModelTest', JavaExec) {
+	group = 'verification'
+	description = 'Verifies ManualStateModel button states, lock tooltips, confirmations, and progression guide across all personas.'
+	dependsOn testClasses
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'net.kyrangit.solaria.ManualStateModelTest'
+	jvmArgs '--sun-misc-unsafe-memory-access=allow'
+	javaLauncher = javaToolchains.launcherFor {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
 tasks.named('test') {
 	dependsOn reviewGateTest, buildTravelTest, quizBankTest, uiLayoutTest, trainingStatusTest
 	dependsOn foundationTest, wikiStructureTest, blueprintTest, surfacePainterTest, ringSystemTest, scanStateTest, cameraAccessTest, webcamTest, dimensionDataTest, serviceClientTest, planetWorldTest, introHubTest
+	dependsOn manualCommandCoverageTest, manualStateModelTest
 	// Tests use a Java main runner rather than a JUnit engine.
 	exclude '**/*'
 }

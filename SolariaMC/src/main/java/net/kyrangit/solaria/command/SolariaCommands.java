@@ -8,6 +8,7 @@ import net.kyrangit.solaria.config.ConfigManager;
 import net.kyrangit.solaria.dimension.SolariaDimensions;
 import net.kyrangit.solaria.logging.PrivacyLog;
 import net.kyrangit.solaria.logging.ReasonCode;
+import net.kyrangit.solaria.manual.ManualSync;
 import net.kyrangit.solaria.service.AiServiceClient;
 import net.kyrangit.solaria.service.ServiceException;
 import net.minecraft.commands.CommandSourceStack;
@@ -97,6 +98,7 @@ public final class SolariaCommands {
 			source.sendFailure(Component.literal("[INPUT_INVALID] " + result.error().getMessage() + " Previous configuration retained."));
 			return 0;
 		}
+		ManualSync.syncAll(source.getServer());
 		source.sendSuccess(() -> Component.literal("Solaria configuration and quiz bank reloaded."), false);
 		return 1;
 	}
@@ -204,7 +206,7 @@ public final class SolariaCommands {
 		arrived.onUpdateAbilities();
 		final String display = capitalize(cls.id());
 		arrived.connection.send(new net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket(
-			Component.literal("Creative flight • /solaria return to go back")));
+			Component.translatable("solaria.planet.subtitle", Component.keybind("key.solariamod.manual"))));
 		if (!net.kyrangit.solaria.SolariaMod.config().current().lowEffects()) {
 			((ServerLevel) arrived.level()).sendParticles(arrived,
 				net.minecraft.core.particles.ParticleTypes.END_ROD, true, false,
@@ -213,15 +215,12 @@ public final class SolariaCommands {
         arrived.connection.send(new net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket(Component.literal(display)));
         arrived.level().playSound(null, arrived.blockPosition(), net.minecraft.sounds.SoundEvents.EXPERIENCE_ORB_PICKUP,
             net.minecraft.sounds.SoundSource.PLAYERS, 0.6f, 1.2f);
-		String explorationHint = cls == AstronomyClass.MOON
-			? "Fly east (+X) to inspect its internal structure column, fly west (-X) to explore the 8 major Moon phases, or try /solaria quiz "
-			: "Fly east (+X) to inspect its internal structure column, or try /solaria quiz ";
-		arrived.sendSystemMessage(Component.literal(
-			"Entering the " + display + " dimension. Bodies are not to scale. "
-			+ explorationHint + cls.id() + ". Use /solaria return to go back."));
+		String arrivalKey = cls == AstronomyClass.MOON ? "solaria.planet.arrival.moon" : "solaria.planet.arrival.body";
+		arrived.sendSystemMessage(Component.translatable(arrivalKey, display, Component.keybind("key.solariamod.manual")));
 		net.kyrangit.solaria.dimension.InternalStructureLabels.ensureLabels(targetLevel, generator);
 		net.kyrangit.solaria.dimension.MoonPhaseLabels.ensureLabels(targetLevel, generator);
 		net.kyrangit.solaria.intro.IntroHub.chartArrival(arrived, cls);
+		ManualSync.sync(arrived, false);
 		return 1;
 	}
 
@@ -241,8 +240,8 @@ public final class SolariaCommands {
 		}
 		var anchor = player.getAttached(net.kyrangit.solaria.dimension.LessonReturn.Attachment.ANCHOR);
 		if (anchor == null) {
-			source.sendFailure(Component.literal(
-				"You are already at your lesson location. /solaria return takes you back after a planet visit or from Solaria Academy."));
+			source.sendFailure(Component.translatable("solaria.return.already_home",
+				Component.keybind("key.solariamod.manual")));
 			return 0;
 		}
 		ServerLevel lessonLevel = source.getServer().getLevel(anchor.dimension());
@@ -262,6 +261,7 @@ public final class SolariaCommands {
 		}
 		arrived.setGameMode(GameType.byName(anchor.gameMode(), GameType.SURVIVAL));
 		arrived.removeAttached(net.kyrangit.solaria.dimension.LessonReturn.Attachment.ANCHOR);
+		ManualSync.sync(arrived, false);
 		arrived.sendSystemMessage(Component.literal("Returned to where you started the lesson."));
 		return 1;
 	}

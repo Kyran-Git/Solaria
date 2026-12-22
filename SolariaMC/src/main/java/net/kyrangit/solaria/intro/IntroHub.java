@@ -15,6 +15,7 @@ import net.kyrangit.solaria.SolariaMod;
 import net.kyrangit.solaria.config.ConfigManager;
 import net.kyrangit.solaria.dimension.LessonReturn;
 import net.kyrangit.solaria.item.SolariaItems;
+import net.kyrangit.solaria.manual.ManualSync;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -144,12 +145,21 @@ public final class IntroHub {
         return !enrolled(player) || OrbitPuzzle.complete(orbit(player));
     }
 
+    public static int starChart(Player player) {
+        return player.getAttachedOrElse(Data.STAR_CHART, 0);
+    }
+
+    public static boolean introEnabled(MinecraftServer server) {
+        return server != null && server.overworld().getAttachedOrElse(Data.ENABLED, false);
+    }
+
     /** Records an arrival on the student's star chart and tells them what is left; called after a successful planet teleport. */
     public static void chartArrival(ServerPlayer player, net.kyrangit.solaria.blueprint.AstronomyClass body) {
-        int before = player.getAttachedOrElse(Data.STAR_CHART, 0);
+        int before = starChart(player);
         int after = StarChart.visit(before, body);
         if (after == before) return;
         player.setAttached(Data.STAR_CHART, after);
+        ManualSync.sync(player, false);
         tell(player, "New entry on your star chart! " + StarChart.describe(after), ChatFormatting.LIGHT_PURPLE);
     }
 
@@ -170,8 +180,10 @@ public final class IntroHub {
                 if (OrbitPuzzle.stage(mask) == 2 && OrbitPuzzle.expire(mask) != mask) player.setAttached(Data.ORBIT, OrbitPuzzle.expire(mask));
                 boolean seen = player.getAttachedOrElse(Data.SEEN, false);
                 player.setAttached(Data.SEEN, true);
-                if (!seen && server.overworld().getAttachedOrElse(Data.ENABLED, false)) enter(player, server, true);
+                if (!seen && introEnabled(server)) enter(player, server, true);
                 else if (enrolled(player) && !canScan(player)) enter(player, server, false);
+                ServerPlayer current = server.getPlayerList().getPlayer(player.getUUID());
+                ManualSync.onPlayerJoinAfterIntro(current != null ? current : player);
             });
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
@@ -220,7 +232,8 @@ public final class IntroHub {
             BlockPos button = level.getBlockState(pos).is(Blocks.BIRCH_WALL_SIGN) ? pos.below() : pos;
             if (!level.getBlockState(button).is(Blocks.STONE_BUTTON)) return InteractionResult.FAIL;
             if (!enrolled(player)) {
-                tell(player, "Use /solaria intro join to start your explorer mission.", ChatFormatting.AQUA);
+                player.sendSystemMessage(Component.translatable("solaria.intro.join_hint",
+                    Component.keybind("key.solariamod.manual")).withStyle(ChatFormatting.AQUA));
                 return InteractionResult.SUCCESS;
             }
             HubLayout.SupplyButton supply = HubLayout.supplyAt(button);
@@ -304,6 +317,7 @@ public final class IntroHub {
         }
         player.setAttached(Data.ORBIT, after);
         HELD.remove(player.getUUID());
+        ManualSync.sync(player, false);
         showCore(player, slot);
         level.sendParticles(player, ParticleTypes.END_ROD, true, false, marker.getX() + 0.5, marker.getY() + 0.5, marker.getZ() + 0.5,
             16, 0.3, 0.3, 0.3, 0.03);
@@ -360,6 +374,7 @@ public final class IntroHub {
             ROUND.remove(player.getUUID());
             int reset = OrbitPuzzle.expire(mask);
             player.setAttached(Data.ORBIT, reset);
+            ManualSync.sync(player, false);
             for (int slot = 9; slot < OrbitPuzzle.SLOTS; slot++) showCore(player, slot);
             showProgress(player);
             player.playSound(SoundEvents.NOTE_BLOCK_DIDGERIDOO.value(), 0.8f, 0.8f);
@@ -433,6 +448,7 @@ public final class IntroHub {
         }
         if (!player.getInventory().add(new ItemStack(SolariaItems.SCANNER))) return false;
         player.containerMenu.broadcastChanges();
+        ManualSync.sync(player, false);
         tell(player, "You earned a Solaria Scanner! Right-click it when you are ready to explore your drawing.", ChatFormatting.GOLD);
         return true;
     }
@@ -484,6 +500,7 @@ public final class IntroHub {
             + progressText(mask) + ". " + OrbitPuzzle.objective(mask), ChatFormatting.AQUA);
         // Wait a moment so the hub chunks reach the client before the per-player cores are drawn.
         arrived.level().getServer().execute(() -> showCores(arrived));
+        ManualSync.sync(arrived, false);
         return true;
     }
 
@@ -517,14 +534,15 @@ public final class IntroHub {
         if (arrived == null) return false;
         arrived.setGameMode(GameType.byName(anchor.gameMode(), GameType.SURVIVAL));
         arrived.removeAttached(Data.RETURN);
+        ManualSync.sync(arrived, false);
         tell(arrived, "Welcome back, explorer! Your scanner is ready. Ask your teacher to start the main lesson.", ChatFormatting.GREEN);
         return true;
     }
 
     public static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, ConfigManager config) {
         dispatcher.register(Commands.literal("solaria").then(Commands.literal("intro")
-            .executes(c -> status(c.getSource()))
-            .then(Commands.literal("status").executes(c -> status(c.getSource())))
+            .executes(c -> status(c.getSource(), config))
+            .then(Commands.literal("status").executes(c -> status(c.getSource(), config)))
             .then(Commands.literal("join").executes(c -> {
                 ServerPlayer player = c.getSource().getPlayerOrException();
                 return enter(player, c.getSource().getServer(), true) ? 1 : 0;
@@ -538,12 +556,14 @@ public final class IntroHub {
                     return 0;
                 }
                 c.getSource().getServer().overworld().setAttached(Data.ENABLED, true);
+                ManualSync.syncAll(c.getSource().getServer());
                 c.getSource().sendSuccess(() -> Component.literal("Intro enabled for first-time joiners. Existing players are unchanged; use /solaria intro enroll <players>."), false);
                 return 1;
             }))
             .then(Commands.literal("disable").executes(c -> {
                 if (!teacher(c.getSource(), config)) return 0;
                 c.getSource().getServer().overworld().setAttached(Data.ENABLED, false);
+                ManualSync.syncAll(c.getSource().getServer());
                 c.getSource().sendSuccess(() -> Component.literal("Automatic intro disabled. Enrolled players retain their mission and progress."), false);
                 return 1;
             }))
@@ -578,13 +598,23 @@ public final class IntroHub {
             }))));
     }
 
-    private static int status(CommandSourceStack source) {
+    private static int status(CommandSourceStack source, ConfigManager config) {
         ServerPlayer player = source.getPlayer();
-        source.sendSuccess(() -> Component.literal("Solaria Academy: automatic intro "
-            + (source.getServer().overworld().getAttachedOrElse(Data.ENABLED, false) ? "enabled" : "disabled")
+        String summary = "Solaria Academy: automatic intro "
+            + (introEnabled(source.getServer()) ? "enabled" : "disabled")
             + (player == null ? "." : "; Orbit Builder " + progressText(orbit(player)) + "; scanner " + (canScan(player) ? "available" : "locked")
-                + ". " + OrbitPuzzle.objective(orbit(player)) + " " + StarChart.describe(player.getAttachedOrElse(Data.STAR_CHART, 0)))
-            + " Use /solaria intro join, leave, scanner, or chart. Teachers: enable, disable, rebuild, enroll <players>, unlock [players]."), false);
+                + ". " + OrbitPuzzle.objective(orbit(player)) + " " + StarChart.describe(starChart(player)));
+        boolean isTeacher = ManualSync.isTeacher(source, config);
+        source.sendSuccess(() -> {
+            var message = Component.literal(summary + " ");
+            if (isTeacher && player == null) {
+                message.append(Component.literal("Teachers: enable, disable, rebuild, enroll <players>, unlock [players]."));
+            } else {
+                message.append(Component.translatable("solaria.intro.status.student_hint",
+                    Component.keybind("key.solariamod.manual")));
+            }
+            return message;
+        }, false);
         return 1;
     }
 
@@ -596,6 +626,7 @@ public final class IntroHub {
             ROUND.remove(player.getUUID());
             if (player.level().dimension().equals(DIMENSION)) showCores(player);
             reward(player);
+            ManualSync.sync(player, false);
         }
         int count = players.size();
         source.sendSuccess(() -> Component.literal("Intro unlocked for " + count + (count == 1 ? " player." : " players.")), true);

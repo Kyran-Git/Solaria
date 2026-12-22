@@ -306,19 +306,42 @@ public final class UiLayoutMetrics {
 		Rect headerChip,
 		Rect subtitleWell,
 		List<Rect> buttons,
+		Rect manualButton,
 		boolean compact
 	) {
+		/** Backward-compatible constructor when no separate manual button is supplied. */
+		public MenuLayout(
+			Rect panel,
+			Rect closeButton,
+			Rect headerChip,
+			Rect subtitleWell,
+			List<Rect> buttons,
+			boolean compact
+		) {
+			this(panel, closeButton, headerChip, subtitleWell, buttons, null, compact);
+		}
+
+		/**
+		 * Main hub layout with four stacked action buttons: Scan (0), Quiz (1), Manual (2), Close (3).
+		 * {@link #manualButton()} aliases {@code buttons().get(2)}.
+		 */
 		public static MenuLayout computeMain(int screenW, int screenH) {
-			boolean tight = screenH < 200;
-			int pw = Math.min(256, Math.max(200, screenW - 12));
+			boolean tight = screenH < 215;
+			int margin = 6;
+			int pw = Math.min(256, Math.max(200, screenW - margin * 2));
 			int padX = 14;
 			int innerW = pw - padX * 2;
 			int headerH = tight ? 22 : 26;
 			int closeSize = tight ? 14 : 17;
+			int gapHeaderWell = tight ? 4 : 6;
 			int wellH = tight ? 24 : 30;
+			int gapWellBtns = tight ? 6 : 8;
 			int btnH = tight ? 16 : 20;
-			int gap = tight ? 4 : 5;
-			int ph = headerH + 6 + wellH + 8 + btnH * 3 + gap * 2 + 12;
+			int gap = tight ? 3 : 5;
+			int closeExtraGap = tight ? 2 : 4;
+			int bottomPad = tight ? 8 : 10;
+			int ph = headerH + gapHeaderWell + wellH + gapWellBtns
+				+ btnH * 4 + gap * 3 + closeExtraGap + bottomPad;
 			ph = Math.min(screenH - 8, ph);
 
 			int px = (screenW - pw) / 2;
@@ -326,17 +349,17 @@ public final class UiLayoutMetrics {
 			Rect panel = new Rect(px, py, pw, ph);
 			Rect closeBtn = new Rect(panel.right() - closeSize - 4, py + 4, closeSize, closeSize);
 			Rect chip = new Rect(closeBtn.x - 58, py + (tight ? 4 : 6), 52, tight ? 13 : 14);
-			Rect well = new Rect(px + padX, py + headerH + 6, innerW, wellH);
+			Rect well = new Rect(px + padX, py + headerH + gapHeaderWell, innerW, wellH);
 
-			int by = well.bottom() + 8;
+			int by = well.bottom() + gapWellBtns;
 			int bw = innerW - 4;
 			int bx = px + (pw - bw) / 2;
-			List<Rect> btns = List.of(
-				new Rect(bx, by, bw, btnH),
-				new Rect(bx, by + btnH + gap, bw, btnH),
-				new Rect(bx, by + (btnH + gap) * 2 + (tight ? 2 : 5), bw, btnH)
-			);
-			return new MenuLayout(panel, closeBtn, chip, well, btns, tight);
+			Rect scanBtn = new Rect(bx, by, bw, btnH);
+			Rect quizBtn = new Rect(bx, scanBtn.bottom() + gap, bw, btnH);
+			Rect manualBtn = new Rect(bx, quizBtn.bottom() + gap, bw, btnH);
+			Rect closeMenuBtn = new Rect(bx, manualBtn.bottom() + gap + closeExtraGap, bw, btnH);
+			List<Rect> btns = List.of(scanBtn, quizBtn, manualBtn, closeMenuBtn);
+			return new MenuLayout(panel, closeBtn, chip, well, btns, manualBtn, tight);
 		}
 
 		public static MenuLayout computePicker(int screenW, int screenH, int bodyCount) {
@@ -372,7 +395,180 @@ public final class UiLayoutMetrics {
 			}
 			int backW = Math.min(116, innerW);
 			btns.add(new Rect(px + (pw - backW) / 2, panel.bottom() - (tight ? 7 : 10) - backH, backW, backH));
-			return new MenuLayout(panel, closeBtn, chip, subWell, List.copyOf(btns), tight);
+			return new MenuLayout(panel, closeBtn, chip, subWell, List.copyOf(btns), null, tight);
+		}
+	}
+
+	/** Convenience factory matching {@link ManualLayout#compute(int, int, boolean)}. */
+	public static ManualLayout manual(int screenW, int screenH, boolean showTeacherTab) {
+		return ManualLayout.compute(screenW, screenH, showTeacherTab);
+	}
+
+	/**
+	 * Pure layout metrics for the 3-tab Solaria in-game manual ({@code ManualScreen}).
+	 * Switches to compact mode when {@code screenH < 220 || screenW < 360}, hides the optional
+	 * footer when {@code screenH < 220} to maximize the scrollable viewport, and sizes the modal
+	 * dialog so a 2x5 celestial body picker fits comfortably inside {@link #panel()} at every
+	 * GUI scale 1-4.
+	 */
+	public record ManualLayout(
+		Rect panel,
+		Rect header,
+		Rect closeButton,
+		Rect headerChip,
+		Rect tabBar,
+		Rect howToPlayTab,
+		Rect commandsTab,
+		Rect teacherTab,
+		Rect contentViewport,
+		Rect scrollbarTrack,
+		Rect footer,
+		Rect modalOverlay,
+		Rect modalBodyArea,
+		Rect modalConfirmButton,
+		Rect modalCancelButton,
+		boolean showTeacherTab,
+		boolean compact,
+		int rowHeight,
+		int rowGap
+	) {
+		public int modalHeaderHeight() {
+			return footer == null ? 18 : 22;
+		}
+
+		/**
+		 * Computes the scrollbar thumb rect inside {@code track}, clamped strictly within
+		 * {@code track.y()..track.bottom()}. Returns {@code null} when content fits without scrolling.
+		 */
+		public static Rect scrollbarThumb(Rect track, int viewportHeight, int contentHeight, int scrollOffset) {
+			if (track == null || track.width() <= 0 || track.height() <= 0 || contentHeight <= viewportHeight) {
+				return null;
+			}
+			int trackH = track.height();
+			int minThumbH = Math.min(trackH, 14);
+			int thumbH = Math.max(minThumbH, Math.round((float) trackH * viewportHeight / contentHeight));
+			thumbH = Math.min(trackH, thumbH);
+			int maxScroll = Math.max(1, contentHeight - viewportHeight);
+			int clampedScroll = Math.max(0, Math.min(maxScroll, scrollOffset));
+			int travel = Math.max(0, trackH - thumbH);
+			int thumbY = track.y() + Math.round((float) travel * clampedScroll / maxScroll);
+			thumbY = Math.max(track.y(), Math.min(track.bottom() - thumbH, thumbY));
+			return new Rect(track.x(), thumbY, track.width(), thumbH);
+		}
+
+		public static ManualLayout compute(int screenW, int screenH, boolean showTeacherTab) {
+			boolean tightH = screenH < 220;
+			boolean compact = tightH || screenW < 360;
+			int margin = 6;
+			int maxW = Math.max(200, screenW - margin * 2);
+			int maxH = Math.max(150, screenH - margin * 2);
+
+			int pw = Math.min(480, maxW);
+			int ph = tightH ? maxH : Math.min(maxH, Math.max(240, Math.min(340, (int) (screenH * 0.80))));
+
+			int px = (screenW - pw) / 2;
+			int py = (screenH - ph) / 2;
+			Rect panel = new Rect(px, py, pw, ph);
+
+			int padX = compact ? 8 : 12;
+			int innerW = pw - padX * 2;
+
+			int headerH = tightH ? 21 : 26;
+			int closeSize = tightH ? 14 : 17;
+			Rect header = new Rect(px, py, pw, headerH);
+			Rect closeBtn = new Rect(panel.right() - closeSize - 4, py + (tightH ? 3 : 4), closeSize, closeSize);
+			int chipW = compact ? 50 : 60;
+			int chipH = tightH ? 13 : 14;
+			Rect headerChip = new Rect(closeBtn.x - chipW - 4, py + (headerH - chipH) / 2, chipW, chipH);
+
+			int gapAfterHeader = tightH ? 3 : 5;
+			int tabY = header.bottom() + gapAfterHeader;
+			int tabH = tightH ? 18 : 20;
+			Rect tabBar = new Rect(px + padX, tabY, innerW, tabH);
+			int tabGap = compact ? 4 : 5;
+			int tabCount = showTeacherTab ? 3 : 2;
+			int availableTabW = innerW - tabGap * (tabCount - 1);
+			int tabW = availableTabW / tabCount;
+			int tabRem = availableTabW % tabCount;
+			Rect howToPlayTab = new Rect(tabBar.x, tabY, tabW, tabH);
+			Rect commandsTab = new Rect(
+				howToPlayTab.right() + tabGap,
+				tabY,
+				tabW + (showTeacherTab ? 0 : tabRem),
+				tabH
+			);
+			Rect teacherTab = showTeacherTab
+				? new Rect(commandsTab.right() + tabGap, tabY, tabW + tabRem, tabH)
+				: null;
+
+			int bottomPad = tightH ? 5 : 8;
+			int footerH = tightH ? 0 : (screenH < 270 ? 13 : 16);
+			int gapBeforeFooter = footerH > 0 ? 4 : 0;
+			Rect footer = footerH > 0
+				? new Rect(px + padX, panel.bottom() - bottomPad - footerH, innerW, footerH)
+				: null;
+
+			int gapAfterTabs = tightH ? 4 : 6;
+			int vpY = tabBar.bottom() + gapAfterTabs;
+			int vpBottom = footer != null ? (footer.y - gapBeforeFooter) : (panel.bottom() - bottomPad);
+			int vpH = Math.max(40, vpBottom - vpY);
+			int scrollbarW = compact ? 5 : 6;
+			int scrollbarGap = 3;
+			int vpW = Math.max(80, innerW - scrollbarW - scrollbarGap);
+			Rect contentViewport = new Rect(px + padX, vpY, vpW, vpH);
+			Rect scrollbarTrack = new Rect(contentViewport.right() + scrollbarGap, vpY, scrollbarW, vpH);
+
+			// Centered modal overlay inside panel for confirmation prompts and body/player pickers.
+			int modalW = Math.min(compact ? 260 : 320, Math.max(160, innerW - (compact ? 8 : 20)));
+			int modalH = Math.min(tightH ? 142 : 200, Math.max(100, ph - (tightH ? 14 : 24)));
+			int modalX = px + (pw - modalW) / 2;
+			int modalY = py + (ph - modalH) / 2;
+			Rect modalOverlay = new Rect(modalX, modalY, modalW, modalH);
+
+			int modalHeaderH = tightH ? 18 : 22;
+			int modalPad = tightH ? 6 : 10;
+			int modalBtnH = tightH ? 16 : 20;
+			int modalBtnGap = 8;
+			int modalBtnW = Math.min(110, (modalW - modalPad * 2 - modalBtnGap) / 2);
+			int modalBtnsTotalW = modalBtnW * 2 + modalBtnGap;
+			int modalBtnsX = modalX + (modalW - modalBtnsTotalW) / 2;
+			int modalBtnY = modalOverlay.bottom() - modalPad - modalBtnH;
+			Rect modalCancelButton = new Rect(modalBtnsX, modalBtnY, modalBtnW, modalBtnH);
+			Rect modalConfirmButton = new Rect(modalCancelButton.right() + modalBtnGap, modalBtnY, modalBtnW, modalBtnH);
+
+			int modalBodyY = modalY + modalHeaderH + (tightH ? 3 : 6);
+			int modalBodyBottom = modalBtnY - (tightH ? 4 : 6);
+			Rect modalBodyArea = new Rect(
+				modalX + modalPad,
+				modalBodyY,
+				Math.max(40, modalW - modalPad * 2),
+				Math.max(24, modalBodyBottom - modalBodyY)
+			);
+
+			int rowHeight = compact ? 18 : 24;
+			int rowGap = compact ? 3 : 4;
+
+			return new ManualLayout(
+				panel,
+				header,
+				closeBtn,
+				headerChip,
+				tabBar,
+				howToPlayTab,
+				commandsTab,
+				teacherTab,
+				contentViewport,
+				scrollbarTrack,
+				footer,
+				modalOverlay,
+				modalBodyArea,
+				modalConfirmButton,
+				modalCancelButton,
+				showTeacherTab,
+				compact,
+				rowHeight,
+				rowGap
+			);
 		}
 	}
 
