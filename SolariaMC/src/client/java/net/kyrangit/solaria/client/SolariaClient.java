@@ -67,9 +67,10 @@ public final class SolariaClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 		SolariaMod.config();
-		// Install the scanner request/open bridge. The bridge is thread-safe
-		// and only touches Minecraft.setScreen on the client tick thread.
+		// Install the scanner and manual request/open bridges. Both are thread-safe
+		// and only touch Minecraft.setScreen on the client tick thread.
 		ScannerClientBridge.install();
+		ManualClientBridge.install();
 
 		KeyMapping.Category solariaCategory = KeyMapping.Category.register(SolariaMod.id("solaria"));
 		manualKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
@@ -109,6 +110,7 @@ public final class SolariaClient implements ClientModInitializer {
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
 			ClientTrainingState.clear();
 			ClientManualState.reset();
+			ManualClientBridge.clearPending();
 		});
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			while (manualKey != null && manualKey.consumeClick()) {

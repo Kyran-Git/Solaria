@@ -17,12 +17,14 @@ import net.kyrangit.solaria.SolariaMod;
 import net.kyrangit.solaria.config.ConfigManager;
 import net.kyrangit.solaria.dimension.LessonReturn;
 import net.kyrangit.solaria.intro.IntroHub;
+import net.kyrangit.solaria.item.SolariaItems;
 import net.kyrangit.solaria.quiz.QuizServer;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.world.item.ItemStack;
 
 /**
  * Host-side synchronization for the in-game Solaria Manual.
@@ -39,16 +41,48 @@ public final class ManualSync {
 			SolariaMod.id("manual_seen"),
 			b -> b.persistent(Codec.BOOL).copyOnDeath()
 		);
+		public static final AttachmentType<Boolean> MANUAL_ITEM_GIVEN = AttachmentRegistry.create(
+			SolariaMod.id("manual_item_given"),
+			b -> b.persistent(Codec.BOOL).copyOnDeath()
+		);
 
 		private Data() {
 		}
 	}
 
+	/** Outcome of evaluating whether a joining player should receive the first-join manual item. */
+	public enum FirstJoinItemAction {
+		/** Grant one manual item and mark {@link Data#MANUAL_ITEM_GIVEN}. */
+		GRANT_AND_MARK,
+		/** Player already carries a manual item: skip adding another, just mark {@link Data#MANUAL_ITEM_GIVEN}. */
+		MARK_ONLY,
+		/** Already granted before: do nothing so dropping/storing never duplicates the item. */
+		SKIP
+	}
+
 	private ManualSync() {
 	}
 
+	/** Pure, idempotent decision rule for first-join manual item granting. */
+	public static FirstJoinItemAction decideFirstJoinItemGrant(boolean alreadyGiven, boolean alreadyHasItem) {
+		if (alreadyGiven) {
+			return FirstJoinItemAction.SKIP;
+		}
+		return alreadyHasItem ? FirstJoinItemAction.MARK_ONLY : FirstJoinItemAction.GRANT_AND_MARK;
+	}
+
+	/**
+	 * Returns true when an inventory has a free main/hotbar slot. Checked before calling
+	 * {@code Inventory.add(...)} because Creative mode's {@code hasInfiniteMaterials()}
+	 * silently consumes the stack and returns {@code true} when full instead of allowing a drop fallback.
+	 */
+	public static boolean shouldAddToInventory(int freeSlot) {
+		return freeSlot >= 0;
+	}
+
 	public static void install() {
-		var unused = Data.MANUAL_SEEN;
+		var unusedSeen = Data.MANUAL_SEEN;
+		var unusedItemGiven = Data.MANUAL_ITEM_GIVEN;
 		ServerEntityLevelChangeEvents.AFTER_PLAYER_CHANGE_LEVEL.register(
 			(player, origin, destination) -> sync(player, false)
 		);
@@ -67,7 +101,7 @@ public final class ManualSync {
 				if (previous != null && previous != teacher) {
 					sync(player, false);
 				} else if (previous == null && ServerPlayNetworking.canSend(player, ManualPackets.STATE_TYPE)) {
-					LAST_TEACHER.put(player.getUUID(), teacher);
+					syncInitialState(player);
 				}
 			}
 		});
@@ -83,12 +117,18 @@ public final class ManualSync {
 	}
 
 	/**
-	 * Called at the end of {@link IntroHub}'s deferred join task so any automatic Academy
-	 * teleport has already completed before the first-join manual auto-open signal is sent.
+	 * Called at the end of {@link IntroHub}'s next-tick deferred join pass so {@code placeNewPlayer},
+	 * {@code initInventoryMenu}, and any automatic Academy teleport have all completed before the
+	 * first-join manual item grant and state sync run.
 	 */
 	public static void onPlayerJoinAfterIntro(ServerPlayer player) {
 		if (player == null || player.hasDisconnected()) return;
+		grantFirstJoinManualItem(player);
 		if (!ServerPlayNetworking.canSend(player, ManualPackets.STATE_TYPE)) return;
+		syncInitialState(player);
+	}
+
+	private static void syncInitialState(ServerPlayer player) {
 		boolean seen = player.getAttachedOrElse(Data.MANUAL_SEEN, false);
 		if (!seen) {
 			player.setAttached(Data.MANUAL_SEEN, true);
@@ -96,6 +136,36 @@ public final class ManualSync {
 		} else {
 			sync(player, false);
 		}
+	}
+
+	private static boolean hasManualItem(ServerPlayer player) {
+		return player.getInventory().contains(stack -> !stack.isEmpty() && stack.is(SolariaItems.MANUAL))
+			|| (!player.getOffhandItem().isEmpty() && player.getOffhandItem().is(SolariaItems.MANUAL))
+			|| (!player.containerMenu.getCarried().isEmpty() && player.containerMenu.getCarried().is(SolariaItems.MANUAL));
+	}
+
+	private static void grantFirstJoinManualItem(ServerPlayer player) {
+		boolean alreadyGiven = player.getAttachedOrElse(Data.MANUAL_ITEM_GIVEN, false);
+		boolean alreadyHasItem = hasManualItem(player);
+		FirstJoinItemAction action = decideFirstJoinItemGrant(alreadyGiven, alreadyHasItem);
+		if (action == FirstJoinItemAction.SKIP) {
+			return;
+		}
+		if (action == FirstJoinItemAction.GRANT_AND_MARK) {
+			ItemStack manualStack = new ItemStack(SolariaItems.MANUAL);
+			boolean added = shouldAddToInventory(player.getInventory().getFreeSlot())
+				&& player.getInventory().add(manualStack);
+			if (!added) {
+				player.drop(new ItemStack(SolariaItems.MANUAL), false);
+			}
+			player.getInventory().setChanged();
+			player.inventoryMenu.broadcastChanges();
+			player.inventoryMenu.sendAllDataToRemote();
+			if (player.containerMenu != player.inventoryMenu) {
+				player.containerMenu.broadcastChanges();
+			}
+		}
+		player.setAttached(Data.MANUAL_ITEM_GIVEN, true);
 	}
 
 	public static void sync(ServerPlayer player, boolean autoOpen) {
