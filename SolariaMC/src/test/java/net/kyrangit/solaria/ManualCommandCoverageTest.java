@@ -1,9 +1,14 @@
 package net.kyrangit.solaria;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.tree.CommandNode;
 import com.mojang.brigadier.tree.LiteralCommandNode;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.kyrangit.solaria.blueprint.AstronomyClass;
+import net.kyrangit.solaria.client.SolariaClient;
 import net.kyrangit.solaria.command.SolariaCommands;
 import net.kyrangit.solaria.config.ConfigManager;
 import net.kyrangit.solaria.intro.IntroHub;
@@ -13,11 +18,18 @@ import net.kyrangit.solaria.manual.ManualCatalog.Entry;
 import net.kyrangit.solaria.manual.ManualCatalog.ExecutionKind;
 import net.kyrangit.solaria.manual.ManualCatalog.PickerKind;
 import net.kyrangit.solaria.manual.ManualCatalog.Tab;
+import net.kyrangit.solaria.manual.ManualStateModel;
+import net.kyrangit.solaria.manual.ManualStateModel.HowToPlayStep;
 import net.kyrangit.solaria.quiz.QuizServer;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.Bootstrap;
 
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -28,22 +40,16 @@ import java.util.TreeSet;
 
 /**
  * Verifies 100% bidirectional command coverage between the real registered server {@code /solaria}
- * Brigadier command tree and {@link ManualCatalog}, plus client command entries and catalog invariants.
- *
- * <p>NOTE: Client command registration ({@code /solariascan}, {@code /solariatraining show|hide})
- * is currently verified against expected canonical paths; once {@code SolariaClient.registerClientCommands}
- * is exposed, this runner can invoke it directly against a client dispatcher too.
+ * and client ({@code /solariascan}, {@code /solariatraining}) Brigadier command trees and
+ * {@link ManualCatalog}, catalog invariants, and {@code en_us.json} language key coverage for
+ * {@link ManualCatalog} and {@link ManualStateModel}.
  */
 public final class ManualCommandCoverageTest {
-	private static final Set<String> EXPECTED_CLIENT_PATHS = Set.of(
-		"solariascan",
-		"solariatraining show",
-		"solariatraining hide"
-	);
+	private static final Path EN_US_LANG_PATH = Path.of("src", "main", "resources", "assets", "solariamod", "lang", "en_us.json");
 
 	private static int assertions;
 
-	public static void main(String[] args) {
+	public static void main(String[] args) throws IOException, IllegalAccessException {
 		SharedConstants.tryDetectVersion();
 		Bootstrap.bootStrap();
 
@@ -61,6 +67,14 @@ public final class ManualCommandCoverageTest {
 		check(registeredServerPaths.contains("solaria quiz"), "/solaria quiz command must be registered");
 		check(registeredServerPaths.contains("solaria intro enroll"), "/solaria intro enroll command must be registered");
 		check(registeredServerPaths.contains("solaria intro unlock"), "/solaria intro unlock command must be registered");
+
+		CommandDispatcher<FabricClientCommandSource> clientDispatcher = new CommandDispatcher<>();
+		SolariaClient.registerClientCommands(clientDispatcher);
+		Set<String> registeredClientPaths = collectExecutablePaths(clientDispatcher.getRoot());
+		check(!registeredClientPaths.isEmpty(), "registered client command tree must not be empty");
+		check(registeredClientPaths.contains("solariascan"), "/solariascan client command must be registered");
+		check(registeredClientPaths.contains("solariatraining show"), "/solariatraining show client command must be registered");
+		check(registeredClientPaths.contains("solariatraining hide"), "/solariatraining hide client command must be registered");
 
 		Set<String> catalogServerPaths = new TreeSet<>();
 		Set<String> catalogClientPaths = new TreeSet<>();
@@ -97,35 +111,52 @@ public final class ManualCommandCoverageTest {
 		check(covered.equals(union),
 			"ManualCatalog.coveredCommandPaths() mismatch: covered=" + covered + " vs union=" + union);
 
-		// Verify all expected client command paths are present with no stale client entries.
-		Set<String> missingClient = new TreeSet<>(EXPECTED_CLIENT_PATHS);
+		// Bidirectional diff against live registered client Brigadier commands.
+		Set<String> missingClient = new TreeSet<>(registeredClientPaths);
 		missingClient.removeAll(catalogClientPaths);
 		Set<String> staleClient = new TreeSet<>(catalogClientPaths);
-		staleClient.removeAll(EXPECTED_CLIENT_PATHS);
-		check(missingClient.isEmpty(), "Missing client commands in ManualCatalog: " + missingClient);
-		check(staleClient.isEmpty(), "Unexpected client commands in ManualCatalog: " + staleClient);
+		staleClient.removeAll(registeredClientPaths);
+		if (!missingClient.isEmpty() || !staleClient.isEmpty()) {
+			throw new AssertionError(
+				"ManualCatalog client command drift detected!\n"
+					+ "  Missing from ManualCatalog (registered but uncovered): " + missingClient + "\n"
+					+ "  Stale in ManualCatalog (documented but not registered): " + staleClient + "\n"
+					+ "  Registered client: " + registeredClientPaths + "\n"
+					+ "  Catalog client: " + catalogClientPaths
+			);
+		}
+		assertions += 2;
+
+		Set<String> missingClientCovered = new TreeSet<>(registeredClientPaths);
+		missingClientCovered.removeAll(covered);
+		check(missingClientCovered.isEmpty(),
+			"ManualCatalog.coveredCommandPaths() missing registered client commands: " + missingClientCovered);
 
 		// Verify every catalog entry's keys, paths, tab partitions, and buildCommand outputs.
 		verifyCatalogEntries();
 		verifyBodiesAndTabs();
 
+		// Verify every lang key referenced by ManualCatalog and ManualStateModel exists in en_us.json.
+		int langKeyCount = verifyEnUsLangKeys();
+
 		System.out.println("Manual command coverage check (synthetic): "
 			+ assertions + " assertions passed ("
 			+ registeredServerPaths.size() + " server paths, "
-			+ catalogClientPaths.size() + " client paths, "
-			+ ManualCatalog.entries().size() + " entries).");
+			+ registeredClientPaths.size() + " client paths, "
+			+ ManualCatalog.entries().size() + " entries, "
+			+ langKeyCount + " en_us keys).");
 	}
 
-	private static Set<String> collectExecutablePaths(CommandNode<CommandSourceStack> root) {
+	private static <S> Set<String> collectExecutablePaths(CommandNode<S> root) {
 		Set<String> paths = new TreeSet<>();
 		walk(root, List.of(), paths);
 		return paths;
 	}
 
-	private static void walk(CommandNode<CommandSourceStack> node, List<String> literals, Set<String> paths) {
-		for (CommandNode<CommandSourceStack> child : node.getChildren()) {
+	private static <S> void walk(CommandNode<S> node, List<String> literals, Set<String> paths) {
+		for (CommandNode<S> child : node.getChildren()) {
 			List<String> nextLiterals = literals;
-			if (child instanceof LiteralCommandNode<CommandSourceStack> literal) {
+			if (child instanceof LiteralCommandNode<S> literal) {
 				nextLiterals = new ArrayList<>(literals);
 				nextLiterals.add(literal.getLiteral());
 			}
@@ -233,6 +264,64 @@ public final class ManualCommandCoverageTest {
 		for (AstronomyClass body : AstronomyClass.values()) {
 			check(!body.id().equalsIgnoreCase("pluto"), "no Pluto in AstronomyClass");
 		}
+	}
+
+	private static int verifyEnUsLangKeys() throws IOException, IllegalAccessException {
+		check(Files.isRegularFile(EN_US_LANG_PATH), "en_us.json exists at " + EN_US_LANG_PATH);
+		JsonElement parsed = JsonParser.parseString(Files.readString(EN_US_LANG_PATH, StandardCharsets.UTF_8));
+		check(parsed.isJsonObject(), "en_us.json root is a JSON object");
+		JsonObject lang = parsed.getAsJsonObject();
+
+		int checked = 0;
+		for (Entry entry : ManualCatalog.entries()) {
+			checkLangKey(lang, entry.labelKey(), "ManualCatalog." + entry.id() + ".labelKey");
+			checked++;
+			checkLangKey(lang, entry.descKey(), "ManualCatalog." + entry.id() + ".descKey");
+			checked++;
+			if (entry.confirmKey() != null) {
+				checkLangKey(lang, entry.confirmKey(), "ManualCatalog." + entry.id() + ".confirmKey");
+				checked++;
+			}
+		}
+
+		int lockCount = 0;
+		int nextCount = 0;
+		for (Field field : ManualStateModel.class.getDeclaredFields()) {
+			int mods = field.getModifiers();
+			if (!Modifier.isPublic(mods) || !Modifier.isStatic(mods) || !Modifier.isFinal(mods)
+				|| field.getType() != String.class) {
+				continue;
+			}
+			String name = field.getName();
+			if (name.startsWith("LOCK_")) {
+				checkLangKey(lang, (String) field.get(null), "ManualStateModel." + name);
+				lockCount++;
+				checked++;
+			} else if (name.startsWith("NEXT_")) {
+				checkLangKey(lang, (String) field.get(null), "ManualStateModel." + name);
+				nextCount++;
+				checked++;
+			}
+		}
+		check(lockCount >= 5, "expected at least 5 LOCK_* keys in ManualStateModel, found " + lockCount);
+		check(nextCount >= 10, "expected at least 10 NEXT_* keys in ManualStateModel, found " + nextCount);
+
+		for (HowToPlayStep step : HowToPlayStep.values()) {
+			checkLangKey(lang, step.titleKey(), "HowToPlayStep." + step.name() + ".titleKey");
+			checked++;
+			checkLangKey(lang, step.descKey(), "HowToPlayStep." + step.name() + ".descKey");
+			checked++;
+		}
+		return checked;
+	}
+
+	private static void checkLangKey(JsonObject lang, String key, String source) {
+		check(key != null && !key.isBlank(), source + " must be non-blank");
+		JsonElement value = lang.get(key);
+		check(value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString(),
+			"en_us.json missing string key '" + key + "' referenced by " + source);
+		check(!value.getAsString().isBlank(),
+			"en_us.json key '" + key + "' referenced by " + source + " must not be blank");
 	}
 
 	private static void checkNonEmpty(String value, String label) {
