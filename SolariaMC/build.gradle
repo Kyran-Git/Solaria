@@ -371,10 +371,23 @@ tasks.register('manualStateModelTest', JavaExec) {
 	}
 }
 
+tasks.register('manualItemTest', JavaExec) {
+	group = 'verification'
+	description = 'Verifies SolariaItems.MANUAL registration, MC 26.1.2 assets, client bridge contract, and first-join grant logic.'
+	dependsOn testClasses, clientClasses
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'net.kyrangit.solaria.ManualItemTest'
+	systemProperty 'java.awt.headless', 'true'
+	jvmArgs '--sun-misc-unsafe-memory-access=allow'
+	javaLauncher = javaToolchains.launcherFor {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
 tasks.named('test') {
 	dependsOn reviewGateTest, buildTravelTest, quizBankTest, uiLayoutTest, trainingStatusTest
 	dependsOn foundationTest, wikiStructureTest, blueprintTest, surfacePainterTest, ringSystemTest, scanStateTest, cameraAccessTest, webcamTest, dimensionDataTest, serviceClientTest, planetWorldTest, introHubTest
-	dependsOn manualCommandCoverageTest, manualStateModelTest
+	dependsOn manualCommandCoverageTest, manualStateModelTest, manualItemTest
 	// Tests use a Java main runner rather than a JUnit engine.
 	exclude '**/*'
 }

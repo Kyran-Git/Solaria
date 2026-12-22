@@ -223,13 +223,20 @@ public final class IntroHub {
             if (!level.dimension().equals(DIMENSION)) return InteractionResult.PASS;
             // Teachers inspecting or repairing the hub in creative keep vanilla behaviour.
             if (player.isCreative()) return InteractionResult.PASS;
+            BlockPos pos = hit.getBlockPos();
+            BlockState hitState = level.getBlockState(pos);
+            // Allow right-clicking Solaria utility items (manual/scanner) when aiming at walls or
+            // floors inside the enclosed Academy, while keeping buttons and signs hub-controlled.
+            if (!hitState.is(Blocks.STONE_BUTTON) && !hitState.is(Blocks.BIRCH_WALL_SIGN)
+                && (player.getItemInHand(hand).is(SolariaItems.MANUAL) || player.getItemInHand(hand).is(SolariaItems.SCANNER))) {
+                return InteractionResult.PASS;
+            }
             if (hand != InteractionHand.MAIN_HAND) return InteractionResult.FAIL;
             if (level.isClientSide()) return InteractionResult.SUCCESS;
             if (!(player instanceof ServerPlayer serverPlayer) || player.isSpectator()) return InteractionResult.FAIL;
-            BlockPos pos = hit.getBlockPos();
             if (player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > 36) return InteractionResult.FAIL;
             // Signs above buttons work too: a large, forgiving interaction target.
-            BlockPos button = level.getBlockState(pos).is(Blocks.BIRCH_WALL_SIGN) ? pos.below() : pos;
+            BlockPos button = hitState.is(Blocks.BIRCH_WALL_SIGN) ? pos.below() : pos;
             if (!level.getBlockState(button).is(Blocks.STONE_BUTTON)) return InteractionResult.FAIL;
             if (!enrolled(player)) {
                 player.sendSystemMessage(Component.translatable("solaria.intro.join_hint",

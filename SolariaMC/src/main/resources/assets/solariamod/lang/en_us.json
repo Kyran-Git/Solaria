@@ -32,6 +32,9 @@
   "item.solariamod.scanner": "Solaria Scanner",
   "item.solariamod.scanner.tooltip.line1": "Right-click to scan drawings or take quizzes.",
   "item.solariamod.scanner.tooltip.line2": "Hold a drawing in front of the webcam.",
+  "item.solariamod.manual": "Solaria Manual",
+  "item.solariamod.manual.tooltip.line1": "Right-click to open the Solaria Manual.",
+  "item.solariamod.manual.tooltip.line2": "Guides, commands, and your Star Chart.",
 
   "solaria.scan.title": "Solaria Scanner",
   "solaria.scan.button.capture": "Capture",
